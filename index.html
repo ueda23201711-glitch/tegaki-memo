@@ -317,6 +317,7 @@
   #lv-src button, #lv-src select { font-size: 13px; padding: 3px 8px; margin: 2px 6px 2px 0; }
   #lv-video { width: 100%; height: 100%; background: #000; display: block; }
   #rd-bot { position: fixed; right: 12px; bottom: calc(14px + env(safe-area-inset-bottom, 0px)); z-index: 66; width: 46px; height: 46px; border-radius: 50%; padding: 0; font-size: 20px; line-height: 46px; background: rgba(36,54,63,.88); color: #fff; box-shadow: 0 2px 8px rgba(0,0,0,.3); }
+  #rd-tovocab { position: fixed; left: 12px; bottom: calc(14px + env(safe-area-inset-bottom, 0px)); z-index: 66; padding: 10px 14px; border-radius: 22px; font-size: 15px; background: rgba(36,54,63,.9); color: #fff; box-shadow: 0 2px 8px rgba(0,0,0,.3); }
   #rd-top { position: fixed; right: 12px; bottom: calc(14px + env(safe-area-inset-bottom, 0px)); z-index: 66; width: 46px; height: 46px; border-radius: 50%; padding: 0; font-size: 20px; line-height: 46px; background: rgba(36,54,63,.88); color: #fff; box-shadow: 0 2px 8px rgba(0,0,0,.3); }
   #rd-prog { position: fixed; left: 0; right: 0; bottom: 0; z-index: 65; background: rgba(36,54,63,.94); color: #fff; padding: 0 10px 6px; padding-bottom: calc(6px + env(safe-area-inset-bottom, 0px)); font-size: 13px; }
   #rd-prog button { padding: 4px 10px; font-size: 13px; margin: 6px 6px 0 0; background: #e6eef2; color: #1f2a30; }
@@ -1112,6 +1113,7 @@
 </div>
 
 <script src="vendor/qrcode.js"></script>
+        <button id="rd-tovocab" type="button" class="hidden" title="単語帳から開いたとき：単語帳に戻る">↩ 単語帳へ</button>
         <button id="rd-top" type="button" class="hidden" title="英文のいちばん上（最初の文）へ">⤒</button><button id="rd-bot" type="button" class="hidden" title="英文のいちばん下（最後の文）へ">⤓</button>
         <div id="rd-prog" class="hidden"><div id="pg-bar"><div id="pg-fill"></div><div id="pg-mark"></div></div>
           <span id="pg-text"></span>
@@ -3851,6 +3853,66 @@
   //        memos/合言葉/settings/gas = 翻訳（Google Apps Script）のアドレス
   //        memos/合言葉/memovocab = メモ単語帳（キクタンと同じ形：words = 「単語\t意味\t番号」の行）
   var rdDocs = lsJSON('memo_reader', {});
+  // ── 英文の保存先：大きな保存場所（IndexedDB）に全部、localStorage には軽い版（字幕・本文・訳などの大きい項目を除いたもの）──
+  // localStorage は同じサイトのアプリ（単語帳など）と分け合う小さな場所なので、英文でいっぱいにしないため。
+  // 軽い版は、字幕プレイヤー・単語帳がすぐ読む用（★・印など小さい項目は、どちらで変えても軽い版に入る）
+  var RD_KEY = 'memo_reader', RD_MODE = RD_KEY + '_mode', RD_BIG = 1500;
+  var rdIdbReady = lsGet(RD_MODE) !== 'idb', rdIdbOk = !!window.indexedDB, rdSaveWant = false, rdOpenWait = null;
+  function rdIdb(cb) {
+    if (!rdIdbOk) { cb(null); return; }
+    try { var r = indexedDB.open('rdstore', 1); r.onupgradeneeded = function () { r.result.createObjectStore('kv'); }; r.onsuccess = function () { cb(r.result); }; r.onerror = function () { rdIdbOk = false; cb(null); }; } catch (e) { rdIdbOk = false; cb(null); }
+  }
+  function rdIdbGet(cb) { rdIdb(function (db) { if (!db) { cb(null); return; } try { var q = db.transaction('kv').objectStore('kv').get(RD_KEY); q.onsuccess = function () { cb(q.result || null); }; q.onerror = function () { cb(null); }; } catch (e) { cb(null); } }); }
+  function rdIdbPut(str, cb) { rdIdb(function (db) { if (!db) { if (cb) cb(false); return; } try { var t = db.transaction('kv', 'readwrite'); t.objectStore('kv').put(str, RD_KEY); t.oncomplete = function () { if (cb) cb(true); }; t.onerror = t.onabort = function () { if (cb) cb(false); }; } catch (e) { if (cb) cb(false); } }); }
+  // 軽い版：大きい項目を除き、除いた項目の名前を _lite に（読み込むとき、軽い版の値で上書きしないように）
+  function rdLite(all) {
+    var out = {};
+    for (var k in all) {
+      var d = all[k]; if (!d || typeof d !== 'object') { out[k] = d; continue; }
+      var c = {}, cut = [];
+      for (var f in d) {
+        var v = d[f], big = false;
+        if (f === 'text' || f === 'cues' || f === 'tr') big = true;
+        else if (v && typeof v === 'object') { try { big = JSON.stringify(v).length > RD_BIG; } catch (e) { big = true; } }
+        if (!big) c[f] = v;
+        else if (f === 'lv' && v && typeof v === 'object') { var l = {}; for (var g in v) if (g !== 'shots') l[g] = v[g]; c.lv = l; cut.push('lv.shots'); }
+        else cut.push(f);
+      }
+      if (typeof d.text === 'string') c.text = d.text.slice(0, 160);   // 一覧の表示用（短く）
+      if (cut.length) c._lite = cut;
+      out[k] = c;
+    }
+    return out;
+  }
+  // 全部（IndexedDB）に、いまの一覧（軽い版や、クラウドから来たもの）を重ねる。一覧にない英文は消えたもの
+  function rdMergeBig(big) {
+    var n = 0;
+    for (var k in rdDocs) {
+      var cur = rdDocs[k], b = big && big[k];
+      if (!cur || typeof cur !== 'object') continue;
+      if (!cur._lite) { n++; continue; }   // 軽い版ではない（クラウドから来た全部など）：そのまま
+      var cut = cur._lite, m = {};
+      if (b) for (var f in b) m[f] = b[f];
+      for (var f2 in cur) if (f2 !== '_lite' && !(cut.indexOf(f2) >= 0 || (f2 === 'text' && b && typeof b.text === 'string'))) m[f2] = cur[f2];
+      if (cut.indexOf('lv.shots') >= 0 && b && b.lv && b.lv.shots && m.lv) { var l2 = {}; for (var g in m.lv) l2[g] = m.lv[g]; l2.shots = b.lv.shots; m.lv = l2; }
+      if (!b && typeof cur.text === 'string') m.text = cur.text;
+      rdDocs[k] = m; n++;
+    }
+    return n;
+  }
+  function rdIdbLoad() {
+    rdIdbGet(function (str) {
+      var big = null; try { big = str ? JSON.parse(str) : null; } catch (e) {}
+      rdMergeBig(big || {});
+      rdIdbReady = true;
+      if (rdSaveWant) { rdSaveWant = false; rdSaveLocal(); }
+      var w = rdOpenWait, jw = rdJumpWait; rdOpenWait = null; rdJumpWait = null;
+      if (jw) rdJump(jw[0], jw[1]);
+      else if (w) openRdDoc(w[0], w[1]); else { try { if (!rdCur) renderRdHistory(); } catch (e) {} }
+    });
+  }
+  if (!rdIdbReady) rdIdbLoad();
+  else if (rdIdbOk) setTimeout(function () { if (lsGet(RD_MODE) !== 'idb' && !rdIdbT) rdIdbFlush(); }, 3000);   // まだ移していない端末：開いて少ししたら IndexedDB に移す
   var rdCur = null;                 // 開いている英文 {id, title, text, tr}
   var rdSents = [];                 // [{text, toks:[{w, s, e}], idioms:[...]}]
   var gasUrl = lsGet('memo_gas') || '';
@@ -4298,6 +4360,14 @@
     b2.className = showB ? '' : 'hidden'; if (showB) pos(b2, 0);
     b.className = showT ? '' : 'hidden'; if (showT) pos(b, showB ? 56 : 0);
   }
+  // ↩ 単語帳へ：単語帳が開いた画面なら閉じて戻る。閉じられない（別のアプリとして開いた）ときは、戻り方を出す
+  on($('rd-tovocab'), 'click', function () {
+    try { window.close(); } catch (e) {}
+    setTimeout(function () {
+      $('rd-tovocab').className = 'hidden';
+      $('rd-status').textContent = /Android/i.test(navigator.userAgent) ? '↩ ここからは自動で戻れません。Android の「戻る」（画面の左か右の端から内側へスワイプ、または ◁）で単語帳に戻れます。' : '↩ ここからは自動で戻れません。iPhone は左上の「×」か「完了」、パソコンは単語帳のタブ（ウィンドウ）に切り替えてください。';
+    }, 400);
+  });
   on($('rd-bot'), 'click', function () {
     var bd = $('rd-body'), le = rdLastEl(); rdUserT = now(); if (!le) return;
     // 最後の文の終わりが、画面の下（進み具合のバーの上）に来るように
@@ -7377,12 +7447,36 @@
     next();
   }
   function bkSnap() {}   // （前の「一覧ぜんぶ」の控えはやめた。差分の控えだけ）
+  var rdIdbT = null;
   function rdSaveLocal() {
+    if (!rdIdbReady) { rdSaveWant = true; return; }   // 全部をまだ読み込んでいない：読み込んでから保存する（軽い版で上書きしないように）
     bkSoon();
-    if (lsSet('memo_reader', JSON.stringify(rdDocs))) return;
-    var lite = {}; for (var k in rdDocs) { var d = rdDocs[k]; if (d && d.book) { var c = {}; for (var f in d) if (f !== 'tr') c[f] = d[f]; lite[k] = c; } else lite[k] = d; }
-    lsSet('memo_reader', JSON.stringify(lite));
+    var mode = lsGet(RD_MODE) === 'idb';
+    // localStorage：IndexedDB に移したあとは軽い版だけ。移す前は今までどおり全部（入らなければ軽い版）
+    if (!mode) {
+      if (!lsSet(RD_KEY, JSON.stringify(rdDocs))) {   // 入らない（IndexedDB に移す前）：前と同じく、本の訳だけ除く（本文や字幕は残す）
+        var lite0 = {}; for (var k0 in rdDocs) { var d0 = rdDocs[k0]; if (d0 && d0.book) { var c0 = {}; for (var f0 in d0) if (f0 !== 'tr') c0[f0] = d0[f0]; lite0[k0] = c0; } else lite0[k0] = d0; }
+        lsSet(RD_KEY, JSON.stringify(lite0));
+      }
+    }
+    else lsSet(RD_KEY, JSON.stringify(rdLite(rdDocs)));
+    // IndexedDB：全部（続けて変えたときは、まとめて 1 回）
+    if (!rdIdbOk) return;
+    clearTimeout(rdIdbT);
+    rdIdbT = setTimeout(rdIdbFlush, mode ? 400 : 0);
   }
+  function rdIdbFlush() {
+    rdIdbT = null;
+    var str = JSON.stringify(rdDocs);
+    rdIdbPut(str, function (ok) {
+      if (!ok || lsGet(RD_MODE) === 'idb') return;
+      // はじめて移すとき：ちゃんと読めるのを確かめてから、localStorage を軽い版にする
+      rdIdbGet(function (back) { if (back && back.length === str.length) { lsSet(RD_MODE, 'idb'); lsSet(RD_KEY, JSON.stringify(rdLite(rdDocs))); } });
+    });
+  }
+  // 閉じる・裏に回るときは、待たずに IndexedDB に書く
+  on(document, 'visibilitychange', function () { if (document.hidden && rdIdbT) { clearTimeout(rdIdbT); rdIdbFlush(); } });
+  on(window, 'pagehide', function () { if (rdIdbT) { clearTimeout(rdIdbT); rdIdbFlush(); } });
   // 字幕（英文）がない動画も一覧に出す（前は英文のないものを出していなかった）
   function rdIds() { var a = []; for (var k in rdDocs) { var dk = rdDocs[k]; if (dk && (dk.text || dk.lv || dk.yt)) { if (typeof dk.text !== 'string') dk.text = ''; a.push(k); } } a.sort(function (x, y) { return ((rdDocs[y].at || 0) - (rdDocs[x].at || 0)) || (x < y ? 1 : x > y ? -1 : 0); }); return a; }
   // 通し番号（追加した順に 1, 2, 3…。字幕プレイヤーでも同じ番号）と、よく見る順（この端末で一覧から開いた回数。字幕プレイヤーと共通）
@@ -8572,7 +8666,7 @@
   on(window, 'pagehide', lastSave);
   function rdShowInput() {
     if (rdCur) lastSave();
-    stopSpeak(); ytClose(); rdCur = null; try { $('rd-top').className = 'hidden'; $('rd-bot').className = 'hidden'; } catch (e) {} dqFrom = false; $('btn-rd-back').textContent = '← 戻る';
+    stopSpeak(); ytClose(); rdCur = null; try { $('rd-top').className = 'hidden'; $('rd-bot').className = 'hidden'; $('rd-tovocab').className = 'hidden'; } catch (e) {} dqFrom = false; $('btn-rd-back').textContent = '← 戻る';
     $('rd-input').className = ''; $('rd-view').className = 'hidden';
     $('rd-paste').className = (navigator.clipboard && navigator.clipboard.readText) ? '' : 'hidden';
     renderRdHistory(); syncMsg(''); rdSyncNew(true); resumeShow();
@@ -8824,6 +8918,7 @@
   // 今見ていた英文・動画：一覧に戻ったとき、背景に色を付けて目安にする
   var rdLastSeen = lsGet('memo_rdlast') || '';
   function openRdDoc(id, isNew) {
+    if (!rdIdbReady) { rdOpenWait = [id, isNew]; return; }   // 英文の全部（IndexedDB）を読み込み終えてから開く
     if (id !== rdOneDoc) rdOneDoc = '';
     if (delSel) { delSel = null; $('rd-delbar').className = 'hidden'; $('rd-delsel').className = ''; $('rd-text').className = ''; }
     if (rdDocs[id]) { rdLastSeen = rdDocs[id].book ? 'b:' + rdDocs[id].book : id; lsSet('memo_rdlast', rdLastSeen); }
@@ -10746,8 +10841,11 @@
       each([200, 700, 1500, 2600], function (ms) { setTimeout(function () { if (!rdCur || rdCur.id !== id || rdUserT > t0) return; centerSent($('rd-text').childNodes[n]); }, ms); });
     }
   }
+  var rdJumpWait = null;
   function rdJump(j, retried) {
     if (!j || !KEY) return;
+    if (!rdIdbReady) { rdJumpWait = [j, retried]; return; }   // 英文の全部（IndexedDB）を読み込み終えてから
+    if (!j.ep) setTimeout(function () { if (rdCur) $('rd-tovocab').className = ''; }, 300);   // 単語帳から来た：戻るボタンを出す
     openReader('');
     var miss = function () { $('rd-msg').textContent = '元の英文が見つかりませんでした（英文リーダーの「これまでの英文」から消えたのかもしれません）。'; };
     if (j.id) {

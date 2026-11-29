@@ -396,7 +396,7 @@ var EP_CFG = { dkey: 'memo_dkey', key: 'memo_key', gas: 'memo_gas', cache: 'memo
     var d = docs[id]; if (!d) return;
     if (n) d.fav = n; else delete d.fav;
     // この端末の英文リーダーのデータも合わせる（英文リーダーを開いたとき、すぐ同じ★になるように）
-    try { var all = JSON.parse(lsGet(C.cache) || 'null'); if (all && all[id]) { if (n) all[id].fav = n; else delete all[id].fav; lsSet(C.cache, JSON.stringify(all)); } } catch (e) {}
+    try { var all = JSON.parse(lsGet(C.cache) || 'null'); if (all && all[id]) { if (n) all[id].fav = n; else delete all[id].fav; liteTouch(all[id], ['fav']); lsSet(C.cache, JSON.stringify(all)); } } catch (e) {}
     if (!KEY) return;
     try {
       var x = new XMLHttpRequest();
@@ -413,7 +413,7 @@ var EP_CFG = { dkey: 'memo_dkey', key: 'memo_key', gas: 'memo_gas', cache: 'memo
     var k = idxAt(P.t()); if (k < 0) { toast('セリフのところで押してください'); return; }
     var id = curId, d = cur, onn = !hardOf(k);
     d.hard = d.hard || {}; if (onn) d.hard['s' + k] = 1; else delete d.hard['s' + k];
-    try { var all = JSON.parse(lsGet(C.cache) || 'null'); if (all && all[id]) { all[id].hard = d.hard; lsSet(C.cache, JSON.stringify(all)); } } catch (e) {}
+    try { var all = JSON.parse(lsGet(C.cache) || 'null'); if (all && all[id]) { all[id].hard = d.hard; liteTouch(all[id], ['hard']); lsSet(C.cache, JSON.stringify(all)); } } catch (e) {}
     if (KEY) {
       try { var x = new XMLHttpRequest(); var o = {}; o['s' + k] = onn ? 1 : null;
         x.open('PATCH', DB_URL + '/memos/' + KEY + '/reader/' + id + '/hard.json', true); x.setRequestHeader('Content-Type', 'application/json'); x.send(JSON.stringify(o)); } catch (e) {}
@@ -427,7 +427,7 @@ var EP_CFG = { dkey: 'memo_dkey', key: 'memo_key', gas: 'memo_gas', cache: 'memo
     // 英文リーダーの文のしおり（何文目か）も合わせる（動画つきの英文は、1 文＝字幕 1 つ）。英文リーダーの「↩ しおりへ」で同じ場所に戻れる
     var si = -1;
     if (t > 0 && d.cues && d.cues.length) { si = 0; for (var k = 0; k < d.cues.length && d.cues[k][0] <= t + 0.05; k++) si = k; d.bm = si; d.bmAt = d.vbmAt; d.bmP = d.cues.length > 1 ? Math.round(si * 100 / (d.cues.length - 1)) : 100; }
-    try { var all = JSON.parse(lsGet(C.cache) || 'null'); if (all && all[id]) { if (t > 0) { all[id].vbm = d.vbm; all[id].vbmAt = d.vbmAt; if (si >= 0) { all[id].bm = d.bm; all[id].bmAt = d.bmAt; all[id].bmP = d.bmP; } } else { delete all[id].vbm; delete all[id].vbmAt; } lsSet(C.cache, JSON.stringify(all)); } } catch (e) {}
+    try { var all = JSON.parse(lsGet(C.cache) || 'null'); if (all && all[id]) { if (t > 0) { all[id].vbm = d.vbm; all[id].vbmAt = d.vbmAt; if (si >= 0) { all[id].bm = d.bm; all[id].bmAt = d.bmAt; all[id].bmP = d.bmP; } } else { delete all[id].vbm; delete all[id].vbmAt; } liteTouch(all[id], ['vbm', 'vbmAt', 'bm', 'bmAt', 'bmP']); lsSet(C.cache, JSON.stringify(all)); } } catch (e) {}
     if (!KEY) return;
     try {
       var x = new XMLHttpRequest();
@@ -444,14 +444,47 @@ var EP_CFG = { dkey: 'memo_dkey', key: 'memo_key', gas: 'memo_gas', cache: 'memo
     return out;
   }
   function showSetup(on) { $('setup').className = on ? 'card' : 'card hidden'; if (on) { $('list').innerHTML = ''; $('hmsg').textContent = ''; } }
+  // 英文リーダーは、英文の全部を IndexedDB に、localStorage には軽い版（字幕・本文などを除いたもの）を置いている
+  // 軽い版で値を変えたら、その項目は軽い版の値を使う（_lite から外す）
+  function liteTouch(d, fs) { if (d && d._lite && d._lite.filter) d._lite = d._lite.filter(function (x) { return fs.indexOf(x) < 0; }); }
+  function bigDocs(local, cb) {
+    if (lsGet(C.cache + '_mode') !== 'idb' || !window.indexedDB) { cb(local); return; }
+    try {
+      var r = indexedDB.open('rdstore', 1);
+      r.onupgradeneeded = function () { r.result.createObjectStore('kv'); };
+      r.onerror = function () { cb(local); };
+      r.onsuccess = function () {
+        try {
+          var q = r.result.transaction('kv').objectStore('kv').get(C.cache);
+          q.onerror = function () { cb(local); };
+          q.onsuccess = function () {
+            var big = null; try { big = q.result ? JSON.parse(q.result) : null; } catch (e) {}
+            if (!big) { cb(local); return; }
+            var out = {};
+            for (var k in local) {
+              var cur = local[k], b = big[k], m = {}, cut = (cur && cur._lite) || [];
+              if (!cur || typeof cur !== 'object') continue;
+              if (b) for (var f in b) m[f] = b[f];
+              for (var f2 in cur) if (f2 !== '_lite' && cut.indexOf(f2) < 0 && !(f2 === 'text' && b)) m[f2] = cur[f2];
+              if (b && b.lv && b.lv.shots && m.lv && !m.lv.shots) { var l2 = {}; for (var g in m.lv) l2[g] = m.lv[g]; l2.shots = b.lv.shots; m.lv = l2; }
+              out[k] = m;
+            }
+            cb(out);
+          };
+        } catch (e) { cb(local); }
+      };
+    } catch (e) { cb(local); }
+  }
   function loadList() {
     if (!KEY) { showSetup(true); return; }
     showSetup(false);
     // まず英文リーダーがこの端末に残しているデータで、すぐに並べる（Safari で英文リーダーを使っているとき）
     var local = null; try { local = JSON.parse(lsGet(C.cache) || 'null'); } catch (e) {}
-    if (local) { docs = takeDocs(local); render(); }
+    var fromCloud = false;
+    if (local) { docs = takeDocs(local); render(); bigDocs(local, function (all) { if (fromCloud) return; docs = takeDocs(all); render(); }); }
     $('hmsg').textContent = '読み込んでいます…';
     api('/reader', function (err, data) {
+      if (!err) fromCloud = true;
       if (err) { $('hmsg').textContent = err === 401 || err === 403 ? '読み込めませんでした（合言葉を確かめてください）。' : '読み込めませんでした（電波を確かめて ↻ を押してください）。'; return; }
       docs = takeDocs(data || {});
       $('hmsg').textContent = '';
