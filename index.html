@@ -4364,8 +4364,8 @@
   on($('rd-tovocab'), 'click', function () {
     try { window.close(); } catch (e) {}
     setTimeout(function () {
-      $('rd-tovocab').className = 'hidden';
-      $('rd-status').textContent = /Android/i.test(navigator.userAgent) ? '↩ ここからは自動で戻れません。Android の「戻る」（画面の左か右の端から内側へスワイプ、または ◁）で単語帳に戻れます。' : '↩ ここからは自動で戻れません。iPhone は左上の「×」か「完了」、パソコンは単語帳のタブ（ウィンドウ）に切り替えてください。';
+      if (!/Android/i.test(navigator.userAgent)) $('rd-tovocab').className = 'hidden';   // Android は出したまま（消すと「戻る」が 2 回いるようになる）
+      $('rd-status').textContent = /Android/i.test(navigator.userAgent) ? '↩ Android では、このボタンからは戻れません。Android の「戻る」（画面の左か右の端から内側へスワイプ、または ◁）を 1 回すると単語帳に戻ります。' : '↩ ここからは自動で戻れません。iPhone は左上の「×」か「完了」、パソコンは単語帳のタブ（ウィンドウ）に切り替えてください。';
     }, 400);
   });
   on($('rd-bot'), 'click', function () {
@@ -10960,7 +10960,9 @@
   function sync() {
     timer = 0;
     if (!canHist || blocked()) return;
-    var need = !!target();
+    // 単語帳から開いた英文（「↩ 単語帳へ」が出ている）では積まない：Android の「戻る」1 回で単語帳に戻れるように
+    var tv = document.getElementById('rd-tovocab'), fromVocab = !!(tv && tv.className !== 'hidden');
+    var need = !!target() && !fromVocab;
     if (need && !pushed) { try { H.pushState({ swipeBack: 1 }, ''); pushed = true; } catch (e) {} }
     else if (!need && pushed) { pushed = false; skip++; try { H.back(); } catch (e) { skip--; } }
   }
