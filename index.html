@@ -9857,7 +9857,7 @@
 
   // 翻訳の設定
   // Apps Script のコードの版。コードを変えたら必ず上げる（コードの1行目と、アプリの表示に出る）
-  var GAS_VER_LATEST = '2026-11-14a';
+  var GAS_VER_LATEST = '2026-11-29a';
   var GAS_CODE = [
     "// バージョン: " + GAS_VER_LATEST + "（英文リーダー・手書きメモ 共通。アプリの「⚙ 翻訳の設定」に出る最新の版と同じか確かめてください）",
     "var GAS_VER = \"" + GAS_VER_LATEST + "\";",
@@ -9888,6 +9888,8 @@
     "      out = fileAct(String(p.f), String(p.id || \"\").replace(/[^A-Za-z0-9_-]/g, \"\"), Number(p.part) || 0);",
     "    } else if (p.yt) {",
     "      out = ytCaptions(String(p.yt).replace(/[^A-Za-z0-9_-]/g, \"\").slice(0, 11));",
+    "    } else if (p.ttsb) {",
+    "      out = ttsBatch(p.ttsb);",
     "    } else if (p.tts) {",
     "      out = ttsSaved(String(p.tts).slice(0, 1500), String(p.v || \"Kore\").replace(/[^A-Za-z]/g, \"\"), p.pre === \"1\", Number(p.part) || 0);",
     "    } else if (p.qs) {",
@@ -9929,6 +9931,20 @@
     "  }",
     "  var b64 = Utilities.base64Encode(bytes), PART = 400000, n = Math.ceil(b64.length / PART), k = Math.min(n - 1, part);",
     "  return { ok: true, a: b64.slice(k * PART, (k + 1) * PART), n: n, k: k, saved: saved };",
+    "}",
+    "// 単語帳：保存してある声を、まとめて返す（1 回に 30 個まで。ないものは miss。作るのは 1 個ずつの tts で）",
+    "function ttsBatch(raw) {",
+    "  var list = JSON.parse(String(raw || \"[]\")), out = [], folder = voiceFolder();",
+    "  if (!list || !list.length) return { ok: true, list: [] };",
+    "  list.slice(0, 30).forEach(function (x) {",
+    "    var voice = String(x[0] || \"\").replace(/[^A-Za-z]/g, \"\"), text = String(x[1] || \"\").slice(0, 1500);",
+    "    var name = Utilities.base64EncodeWebSafe(Utilities.computeDigest(Utilities.DigestAlgorithm.MD5, voice + \"|\" + text, Utilities.Charset.UTF_8)).replace(/=+$/, \"\") + \".wav\";",
+    "    var it = folder.getFilesByName(name);",
+    "    if (!it.hasNext()) { out.push({ miss: 1 }); return; }",
+    "    var b64 = Utilities.base64Encode(it.next().getBlob().getBytes());",
+    "    out.push(b64.length > 1500000 ? { miss: 1 } : { a: b64 });",
+    "  });",
+    "  return { ok: true, list: out };",
     "}",
     "// YouTube の字幕（英語）を時刻つきで取ってくる。1) 字幕ファイル 2) 文字起こし の順に試す",
     "function ytCaptions(id) {",
