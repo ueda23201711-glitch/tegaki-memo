@@ -929,7 +929,7 @@
       <div class="msg" id="settings-msg"></div>
       <h2 style="margin-top:14px">📦 控えから戻す</h2>
       <p class="note">メモは、変わったものだけドライブに控えを取っています（英文リーダーの「⚙ 翻訳の設定」の Apps Script を使います）。消えてしまったメモを、控えから選んで戻せます。</p>
-      <div class="row"><button id="mbk-go" type="button">📦 一覧にないメモの控えを見る</button></div>
+      <div class="row"><button id="mbk-go" type="button">📦 消えたメモ・空になったメモの控えを見る</button></div>
       <div id="mbk-box"></div>
       <button data-code="settings" type="button">コードで切り替える</button>
       <details>
@@ -1315,15 +1315,68 @@
     return out;
   }
   setTimeout(memoBkAll, 30000);
-  // 控えから戻す（いまの一覧にないメモだけ。画像もいっしょに）
+  // メモの中身の数（線・文字・画像）。0 なら真っ白
+  function noteAmount(n) {
+    var c = 0, pg = function (p) { if (!p) return; c += (p.strokes || []).length + (p.items || []).length + (p.bg ? 1 : 0); };
+    if (!n) return -1; pg(n); each(n.more || [], pg); each(n.pages || [], pg);
+    return c;
+  }
+  // いまは空（真っ白）なのに、控えには中身があるメモを探して、控えの内容に戻せるようにする
+  function memoBkBlankUi(docs, box) {
+    var has = {}; each(docs, function (x) { has[x.id] = x; });
+    var blank = [];
+    for (var id in index) { if (!has[id]) continue; var n = (cur && cur.id === id) ? cur : lsJSON(noteKey(id), null); if (n && noteAmount(n) === 0) blank.push(id); }
+    if (!blank.length) return;
+    var wrap = document.createElement('div'); wrap.innerHTML = '<p class="note">空になっているメモを調べています…</p>'; box.appendChild(wrap);
+    gasPostJ({ act: 'docget', app: bkApp() + 'M', ids: blank.slice(0, 100) }, function (r2) {
+      var got = (r2 && r2.ok && r2.docs) || {}, cand = [];
+      for (var k in got) { var o = null; try { o = JSON.parse(got[k]); } catch (e) {} if (o && o.n && noteAmount(o.n) > 0) cand.push({ id: k, o: o }); }
+      if (!cand.length) { wrap.innerHTML = '<p class="note">空になっているメモ ' + blank.length + ' 件は、控えも空でした（戻せる中身がありません）。</p>'; return; }
+      wrap.innerHTML = '<p class="note" style="color:#b3261e">いまは空（真っ白）ですが、控えに中身があるメモ：</p>';
+      var sel = {};
+      each(cand, function (c) {
+        var row = document.createElement('label'); row.style.cssText = 'display:block; padding:4px 0;';
+        var ck = document.createElement('input'); ck.type = 'checkbox'; ck.checked = true; sel[c.id] = c;
+        on(ck, 'change', function () { if (ck.checked) sel[c.id] = c; else delete sel[c.id]; });
+        var dt = has[c.id] && has[c.id].t ? new Date(has[c.id].t) : null;
+        row.appendChild(ck); row.appendChild(document.createTextNode(' ' + ((index[c.id] && index[c.id].title) || c.o.n.title || '（題名なし）') + '（控え：線・文字など ' + noteAmount(c.o.n) + (dt ? '、' + (dt.getMonth() + 1) + '/' + dt.getDate() + ' ' + dt.getHours() + ':' + ('0' + dt.getMinutes()).slice(-2) : '') + '）'));
+        wrap.appendChild(row);
+      });
+      var go = document.createElement('button'); go.type = 'button'; go.textContent = '↩ 控えの内容に戻す';
+      on(go, 'click', function () {
+        var n = 0, imgs = [];
+        for (var id in sel) {
+          var o = sel[id].o, nn = o.n; nn.updated = Date.now();
+          lsSet(noteKey(id), JSON.stringify(nn));
+          if (index[id]) index[id].updated = nn.updated;
+          dirty[id] = 1; n++;
+          each(noteImgIds(nn), function (x) { if (imgs.indexOf(x) < 0) imgs.push(x); });
+          if (cur && cur.id === id) { try { openNote(id); } catch (e) {} }
+        }
+        if (!n) return;
+        saveIndexLocal(); saveDirtyLocal(); scheduleFlush(300);
+        try { renderList(); } catch (e) {}
+        go.disabled = true; wrap.innerHTML = '<p class="note">' + n + ' 件のメモを控えの内容に戻しました。</p>';
+        if (imgs.length) gasPostJ({ act: 'docget', app: bkApp() + 'I', ids: imgs }, function (r3) {
+          var gi = (r3 && r3.ok && r3.docs) || {}; for (var iid in gi) { if (!gi[iid]) continue; storeImage(iid, gi[iid]); imgPending[iid] = 1; }
+          savePending(); uploadImages();
+        });
+      });
+      wrap.appendChild(go);
+    });
+  }
+  // 控えから戻す（いまの一覧にないメモ・空になったメモ。画像もいっしょに）
   function memoBkRestoreUi() {
     var box = $('mbk-box'); box.innerHTML = '<p class="note">読んでいます…</p>';
     if (!memoBkReady()) { box.innerHTML = '<p class="note">英文リーダーの「⚙ 翻訳の設定」（Apps Script）が必要です。</p>'; return; }
     gasPostJ({ act: 'doclist', app: bkApp() + 'M' }, function (r) {
       if (!r || !r.ok || !r.docs) { box.innerHTML = '<p class="note">読めませんでした（Apps Script のコードを最新に貼り替えてください）。</p>'; return; }
       var miss = r.docs.filter(function (x) { return !index[x.id]; }).sort(function (a, b) { return (b.t || 0) - (a.t || 0); });
-      if (!miss.length) { box.innerHTML = '<p class="note">いまの一覧にないメモの控えはありません。</p>'; return; }
-      box.innerHTML = ''; var sel = {};
+      box.innerHTML = '';
+      memoBkBlankUi(r.docs, box);   // いまは空（真っ白）になっているメモ：控えに中身があれば戻せる
+      if (!miss.length) { var p0 = document.createElement('p'); p0.className = 'note'; p0.textContent = 'いまの一覧にないメモの控えはありません。'; box.appendChild(p0); return; }
+      var h0 = document.createElement('p'); h0.className = 'note'; h0.textContent = '一覧にないメモの控え：'; box.appendChild(h0);
+      var sel = {};
       each(miss, function (x) {
         var info = {}; try { info = JSON.parse(x.d || '{}') || {}; } catch (e) {}
         var dt = x.t ? new Date(x.t) : null, row = document.createElement('label'); row.style.cssText = 'display:block; padding:4px 0;';
