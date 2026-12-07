@@ -1535,6 +1535,7 @@
     if (isCur && (drawing || dragging || gest)) { mergeRetry = true; return false; }
     var ln = isCur ? cur : lsJSON(noteKey(id), null); if (!ln) return false;
     var m = mergeNotes(ln, sn);
+    noteSeen(m);
     if (index[id]) { index[id].updated = m.updated; saveIndexLocal(); }
     if (isCur) {
       cur = m; bindPage(Math.min(pageIdx, pageCount() - 1));
@@ -1555,9 +1556,19 @@
     var chk = []; each(ids, function (id) { if (dirty[id] !== 'del') chk.push(id); });
     if (chk.length) {
       flushing = true; mergeRetry = false;
-      var left = chk.length;
-      var done = function () { if (--left > 0) return; flushing = false; if (mergeRetry) { scheduleFlush(1500); return; } flushSend(ids); };
+      var left = chk.length, hold = {};
+      var done = function () { if (--left > 0) return; flushing = false; if (mergeRetry) { scheduleFlush(1500); return; } flushSend(ids, hold); };
       each(chk, function (id) {
+        var n0 = (cur && cur.id === id) ? cur : lsJSON(noteKey(id), null);
+        // 真っ白のメモを送る前に：自分で消して真っ白にしたのでなければ、必ずクラウドの中身を確かめて合わせる（読めなければ送らない）
+        if (n0 && noteAmount(n0) === 0 && !blankOk[id]) {
+          api('GET', '/notes/' + id, undefined, function (e2, sn) {
+            if (e2) { hold[id] = 1; done(); return; }
+            if (sn && noteAmount(sn) > 0) mergeInto(id, sn);
+            done();
+          });
+          return;
+        }
         api('GET', '/notes/' + id + '/updated', undefined, function (err, t) {
           var n = (cur && cur.id === id) ? cur : lsJSON(noteKey(id), null);
           if (err || !n || !t || t <= (n._b || 0) || t === n.updated) { done(); return; }
@@ -1568,9 +1579,13 @@
     }
     flushSend(ids);
   }
-  function flushSend(ids) {
+  function flushSend(ids, hold) {
     if (flushing || !KEY) return;
-    var body = {}, sentUpd = {};
+    var body = {}, sentUpd = {}, held = 0;
+    hold = hold || {};
+    ids = ids.filter(function (id) { if (hold[id]) { held++; return false; } return true; });
+    if (held) { if (retryTimer) clearTimeout(retryTimer); retryTimer = setTimeout(flush, 15000); }
+    if (!ids.length) { setSync('未送信 ' + dirtyCount() + '件（クラウドを確かめられません）', true); return; }
     each(ids, function (id) {
       if (dirty[id] === 'del') { body['notes/' + id] = null; body['index/' + id] = null; return; }
       var n = (cur && cur.id === id) ? cur : lsJSON(noteKey(id), null);
@@ -1963,8 +1978,13 @@
   on(document, 'touchmove', function (e) { if (e.target === cvLive) e.preventDefault(); });
 
   /* ===================== メモの開閉・保存 ===================== */
+  // 自分の操作で中身を消して真っ白にしたメモだけ、真っ白のまま送ってよい（読み込み前の空のメモなどで上書きしないため）
+  var blankOk = {}, seenAmt = {};
+  function noteSeen(n) { if (n && n.id) { var a = noteAmount(n); if (a > (seenAmt[n.id] || 0)) seenAmt[n.id] = a; } }
   function changed() {
     if (!cur) return;
+    var am = noteAmount(cur);
+    if (am === 0 && (seenAmt[cur.id] || 0) > 0) blankOk[cur.id] = 1; else if (am > 0) { delete blankOk[cur.id]; seenAmt[cur.id] = am; }
     cur.updated = now();
     var old = index[cur.id] || {};
     index[cur.id] = { title: cur.title, updated: cur.updated, thumb: makeThumb(cur), tv: 2 };
@@ -1980,7 +2000,7 @@
     curIsNew = !!isNew;
     var local = lsJSON(noteKey(id), null);
     cur = local || { id: id, title: (index[id] && index[id].title) || '', strokes: [], updated: 0, created: now() };
-    normNote(cur);
+    normNote(cur); seenAmt[id] = 0; noteSeen(cur);
     bindPage(0);
     zoom = 1; pageX = null;
     $('inp-title').value = cur.title || '';
@@ -2005,7 +2025,7 @@
         normNote(n);
         if (dragging || gest) return;
         if ((n.updated || 0) > (cur.updated || 0) || force) {
-          n.id = id; n._b = n.updated || 0; cur = n;
+          n.id = id; n._b = n.updated || 0; cur = n; noteSeen(cur);
           var keepPage = pageIdx, sameH = pagesOf(n)[Math.min(keepPage, pagesOf(n).length - 1)].h === PAGE_H;
           bindPage(keepPage);
           $('inp-title').value = cur.title || '';
