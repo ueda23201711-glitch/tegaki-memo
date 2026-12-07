@@ -931,6 +931,11 @@
       <p class="note">メモは、変わったものだけドライブに控えを取っています（英文リーダーの「⚙ 翻訳の設定」の Apps Script を使います）。消えてしまったメモを、控えから選んで戻せます。</p>
       <div class="row"><button id="mbk-go" type="button">📦 消えたメモ・空になったメモの控えを見る</button></div>
       <div id="mbk-box"></div>
+      <h2 style="margin-top:14px">🕘 メモの履歴から戻す</h2>
+      <p class="note">メモが変わるたびに、その時点の内容を 10 日分ドライブに残しています（1 日より前のものは 1 時間に 1 つまで。新しい 5 つはいつも残します）。真っ白になった・消してしまったときは、ここで前の内容に戻せます。</p>
+      <div class="row"><select id="mver-sel" style="max-width:100%"></select></div>
+      <div class="row"><button id="mver-go" type="button">🕘 このメモの履歴を見る</button></div>
+      <div id="mver-box"></div>
       <button data-code="settings" type="button">コードで切り替える</button>
       <details>
         <summary>合言葉（32文字）を直接入力する</summary>
@@ -1274,10 +1279,13 @@
         memoBkImgQ(noteImgIds(n));
         var h = memoBkHash(n); if (mbkSent[id] === h) { setTimeout(next, 50); return; }
         var desc = JSON.stringify({ t: String(n.title || (index[id] && index[id].title) || '').slice(0, 120), f: n.folder || (index[id] && index[id].folder) || '' });
-        gasPostJ({ act: 'docput', app: bkApp() + 'M', id: id, data: JSON.stringify({ v: 1, id: id, n: n, ix: index[id] || null }), desc: desc }, function (r) {
+        var body = JSON.stringify({ v: 1, id: id, n: n, ix: index[id] || null });
+        gasPostJ({ act: 'docput', app: bkApp() + 'M', id: id, data: body, desc: desc }, function (r) {
           if (r && r.ok) mbkSent[id] = h;
           if (mbkQ.length % 10 === 0) lsSet('memo_bkmemo', JSON.stringify(mbkSent));
-          setTimeout(next, 300);
+          // 履歴：変わるたびに 1 つずつ（10 日分。Apps Script が古いと何もしない）
+          var vd = JSON.stringify({ t: String(n.title || (index[id] && index[id].title) || '').slice(0, 120), a: noteAmount(n) });
+          gasPostJ({ act: 'verput', app: bkApp() + 'M', id: id, data: body, desc: vd }, function () { setTimeout(next, 300); });
         });
       };
       var loc = (cur && cur.id === id) ? cur : lsJSON(noteKey(id), null);
@@ -1413,6 +1421,75 @@
     });
   }
   on($('mbk-go'), 'click', memoBkRestoreUi);
+
+  /* ---- メモの履歴：変わるたびに残した版から、選んで戻す ---- */
+  function memoVerFill() {
+    var sel = $('mver-sel'); if (!sel) return;
+    var ids = []; for (var id in index) ids.push(id);
+    ids.sort(function (a, b) { return ((index[b] && index[b].updated) || 0) - ((index[a] && index[a].updated) || 0); });
+    sel.innerHTML = '';
+    each(ids, function (id) {
+      var o = document.createElement('option'); o.value = id;
+      var n = (cur && cur.id === id) ? cur : lsJSON(noteKey(id), null), a = n ? noteAmount(n) : -1;
+      o.textContent = ((index[id] && index[id].title) || '（題名なし）') + (a === 0 ? '　← いま真っ白' : '');
+      if (cur && cur.id === id) o.selected = true;
+      sel.appendChild(o);
+    });
+  }
+  function memoVerTime(t) { var d = new Date(t); return (d.getMonth() + 1) + '/' + d.getDate() + ' ' + d.getHours() + ':' + ('0' + d.getMinutes()).slice(-2); }
+  function memoVerRestore(id, nn, box) {
+    nn.updated = Date.now();
+    lsSet(noteKey(id), JSON.stringify(nn));
+    if (index[id]) index[id].updated = nn.updated; else index[id] = { title: nn.title || '', updated: nn.updated };
+    dirty[id] = 1; saveIndexLocal(); saveDirtyLocal(); scheduleFlush(300);
+    if (cur && cur.id === id) { try { openNote(id); } catch (e) {} }
+    try { renderList(); } catch (e) {}
+    box.innerHTML = '<p class="note">この版の内容に戻しました。（戻す前の内容も履歴に残っています）</p>';
+    // 画像：クラウドにも端末にもないものだけ、ドライブの控えから
+    var all = noteImgIds(nn), miss = [], k = 0;
+    var chk = function () {
+      if (k >= all.length) {
+        if (miss.length) gasPostJ({ act: 'docget', app: bkApp() + 'I', ids: miss }, function (r3) {
+          var gi = (r3 && r3.ok && r3.docs) || {}; for (var iid in gi) { if (!gi[iid]) continue; storeImage(iid, gi[iid]); imgPending[iid] = 1; }
+          savePending(); uploadImages();
+          if (cur && cur.id === id) { try { openNote(id); } catch (e) {} }
+        });
+        return;
+      }
+      var x = all[k++]; getImage(x, function (d) { if (!d) miss.push(x); chk(); });
+    };
+    chk();
+  }
+  function memoVerUi() {
+    var box = $('mver-box'), id = $('mver-sel').value;
+    if (!id) return;
+    if (!memoBkReady()) { box.innerHTML = '<p class="note">英文リーダーの「⚙ 翻訳の設定」（Apps Script）が必要です。</p>'; return; }
+    box.innerHTML = '<p class="note">読んでいます…</p>';
+    gasPostJ({ act: 'verlist', app: bkApp() + 'M', id: id }, function (r) {
+      if (!r || !r.ok || !r.vers) { box.innerHTML = '<p class="note">読めませんでした（Apps Script をバージョン 2026-12-07a 以降に貼り替えてください）。</p>'; return; }
+      if (!r.vers.length) { box.innerHTML = '<p class="note">このメモの履歴はまだありません（Apps Script を貼り替えたあと、メモが変わるたびに残ります）。</p>'; return; }
+      box.innerHTML = '';
+      each(r.vers, function (v, i) {
+        var info = {}; try { info = JSON.parse(v.d || '{}') || {}; } catch (e) {}
+        var row = document.createElement('div'); row.style.cssText = 'display:flex; align-items:center; gap:8px; padding:4px 0; border-bottom:1px solid #eee;';
+        var tx = document.createElement('span'); tx.style.flex = '1';
+        tx.textContent = memoVerTime(v.t) + (i === 0 ? '（いちばん新しい）' : '') + '　' + (info.a === 0 ? '真っ白' : (info.a > 0 ? '線・文字など ' + info.a : ''));
+        if (info.a === 0) tx.style.color = '#b3261e';
+        var b = document.createElement('button'); b.type = 'button'; b.textContent = '↩ この版に戻す';
+        on(b, 'click', function () {
+          if (!confirm(memoVerTime(v.t) + ' の内容に戻しますか？')) return;
+          b.disabled = true; b.textContent = '読んでいます…';
+          gasPostJ({ act: 'verget', app: bkApp() + 'M', n: v.n }, function (r2) {
+            var o = null; try { o = JSON.parse((r2 && r2.ok && r2.data) || ''); } catch (e) {}
+            if (!o || !o.n) { b.disabled = false; b.textContent = '↩ この版に戻す'; alert('読めませんでした。'); return; }
+            memoVerRestore(id, o.n, box);
+          });
+        });
+        row.appendChild(tx); row.appendChild(b); box.appendChild(row);
+      });
+    });
+  }
+  on($('mver-go'), 'click', memoVerUi);
 
   /* 未送信分をまとめて送る */
   var flushTimer = null, flushing = false, retryTimer = null;
@@ -9910,7 +9987,7 @@
 
   // 翻訳の設定
   // Apps Script のコードの版。コードを変えたら必ず上げる（コードの1行目と、アプリの表示に出る）
-  var GAS_VER_LATEST = '2026-11-29a';
+  var GAS_VER_LATEST = '2026-12-07a';
   var GAS_CODE = [
     "// バージョン: " + GAS_VER_LATEST + "（英文リーダー・手書きメモ 共通。アプリの「⚙ 翻訳の設定」に出る最新の版と同じか確かめてください）",
     "var GAS_VER = \"" + GAS_VER_LATEST + "\";",
@@ -10099,6 +10176,21 @@
     "  var it0 = fo.getFilesByName(name); while (it0.hasNext()) killFile(it0.next().getId());",
     "  return fo.createFile(Utilities.gzip(Utilities.newBlob(text, \"application/json\", name), gz));",
     "}",
+    "// メモの履歴のフォルダ（控えのフォルダの中）",
+    "function verFolder() {",
+    "  var props = PropertiesService.getScriptProperties(), id = props.getProperty(\"VER_FOLDER\");",
+    "  if (id) { try { var f0 = DriveApp.getFolderById(id); if (!f0.isTrashed()) return f0; } catch (e) {} }",
+    "  var f = bkFolder().createFolder(\"メモの履歴（消さないでください）\");",
+    "  props.setProperty(\"VER_FOLDER\", f.getId());",
+    "  return f;",
+    "}",
+    "// 履歴：名前の頭が同じものを、新しい順に（名前の最後の数字が時刻）",
+    "function verList(prefix) {",
+    "  var out = [], it = verFolder().searchFiles(\"title contains '\" + prefix.replace(/'/g, \"\") + \"' and trashed = false\");",
+    "  while (it.hasNext()) { var f = it.next(), n = f.getName(); if (n.indexOf(prefix) !== 0) continue; var m = /-(\\d{10,})\\.json/.exec(n); out.push({ n: n, f: f, t: m ? Number(m[1]) : f.getLastUpdated().getTime() }); }",
+    "  out.sort(function (a, b) { return b.t - a.t; });",
+    "  return out;",
+    "}",
     "function bkRead(name) {",
     "  var fo = bkFolder(), n0 = name.replace(/\\.gz$/, \"\"), it = fo.getFilesByName(n0 + \".gz\");",
     "  while (it.hasNext()) { var f = it.next(); if (!f.isTrashed()) return Utilities.ungzip(f.getBlob().setContentType(\"application/x-gzip\")).getDataAsString(\"UTF-8\"); }",
@@ -10136,6 +10228,30 @@
     "      var df = bkSave(\"doc-\" + ap + \"-\" + di + \".json\", String(b.data || \"\"));",
     "      try { df.setDescription(String(b.desc || \"\").slice(0, 1000)); } catch (e) {}",
     "      out = { ok: true };",
+    "    } else if (b.act === \"verput\") {   // メモの履歴：変わるたびに 1 つずつ残す（10 日分。古いものは 1 時間に 1 つまで減らす。新しい 5 つは必ず残す）",
+    "      var vap = String(b.app || \"\"), vid = String(b.id || \"\");",
+    "      if (!/^[A-Za-z0-9_-]{8,40}$/.test(vap) || !/^[A-Za-z0-9_-]{4,80}$/.test(vid)) throw new Error(\"id\");",
+    "      var vfo = verFolder(), vpre = \"v-\" + vap + \"-\" + vid + \"-\", vnow = Date.now();",
+    "      var vf = vfo.createFile(Utilities.gzip(Utilities.newBlob(String(b.data || \"\"), \"application/json\", vpre + vnow + \".json\"), vpre + vnow + \".json.gz\"));",
+    "      try { vf.setDescription(String(b.desc || \"\").slice(0, 1000)); } catch (e) {}",
+    "      var vl = verList(vpre), seenH = {};",
+    "      vl.forEach(function (x, i) {",
+    "        if (i < 5) return;",
+    "        var age = vnow - x.t, hr = Math.floor(x.t / 3600000);",
+    "        if (age > 10 * 86400000) { killFile(x.f.getId()); return; }",
+    "        if (age > 86400000) { if (seenH[hr]) killFile(x.f.getId()); else seenH[hr] = 1; }",
+    "      });",
+    "      out = { ok: true };",
+    "    } else if (b.act === \"verlist\") {",
+    "      var lap = String(b.app || \"\"), lid = String(b.id || \"\");",
+    "      if (!/^[A-Za-z0-9_-]{8,40}$/.test(lap) || !/^[A-Za-z0-9_-]{4,80}$/.test(lid)) throw new Error(\"id\");",
+    "      out = { ok: true, vers: verList(\"v-\" + lap + \"-\" + lid + \"-\").map(function (x) { return { n: x.n, t: x.t, s: x.f.getSize(), d: x.f.getDescription() || \"\" }; }) };",
+    "    } else if (b.act === \"verget\") {",
+    "      var gap = String(b.app || \"\"), gn = String(b.n || \"\");",
+    "      if (!/^[A-Za-z0-9_-]{8,40}$/.test(gap) || gn.indexOf(\"v-\" + gap + \"-\") !== 0 || !/^[A-Za-z0-9_.-]+$/.test(gn)) throw new Error(\"app\");",
+    "      var git = verFolder().getFilesByName(gn), gd = \"\";",
+    "      while (git.hasNext()) { var gf = git.next(); if (!gf.isTrashed()) { gd = Utilities.ungzip(gf.getBlob().setContentType(\"application/x-gzip\")).getDataAsString(\"UTF-8\"); break; } }",
+    "      out = { ok: true, data: gd };",
     "    } else if (b.act === \"vput\") {   // 単語帳の控え（差分）：変わった単語の行だけ受け取り、単語ごとの控え（一度入った単語は消さない）に重ねる",
     "      var va = String(b.app || \"\"); if (!/^[A-Za-z0-9_-]{8,40}$/.test(va)) throw new Error(\"app\");",
     "      var vn = \"vocab-\" + va + \".json\", vm = {}; try { vm = JSON.parse(bkRead(vn) || \"{}\") || {}; } catch (e) { vm = {}; }",
@@ -10534,6 +10650,7 @@
     $('db-show').textContent = 'メモの保存先（Firebase）：' + DB_URL.replace(/^https:\/\//, '') + (DB_URL === DEF_DB ? '（作者用）' : '');
     $('key-show').textContent = KEY; $('copy-msg').textContent = ''; $('settings-msg').textContent = ''; $('pair-msg').textContent = '';
     renderQr();
+    try { memoVerFill(); $('mver-box').innerHTML = ''; } catch (e) {}
     show('scr-settings');
   });
   on($('btn-settings-back'), 'click', function () { cancelPair(); show('scr-list'); renderList(); });
