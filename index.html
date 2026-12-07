@@ -1263,6 +1263,7 @@
 
   /* ---- 控え（差分）：変わったメモだけ、1 つずつドライブの控えフォルダへ（画像も 1 回だけ）。消えたメモは「⚙ 設定」→「📦 控えから戻す」で戻せる ---- */
   var mbkSent = lsJSON('memo_bkmemo', {}) || {}, mbkQ = [], mbkBusy = false, mbkT = null;
+  var verSeed = lsJSON('memo_verseed', {}) || {};   // 履歴に 1 つ目（いまの内容）を残したメモ
   function memoBkReady() { return !!(KEY && typeof gasUrl !== 'undefined' && gasUrl); }
   function memoBkHash(n) { return btoa(md5raw(unescape(encodeURIComponent(JSON.stringify(n))))); }
   function memoBkSoon(ids) {
@@ -1273,19 +1274,28 @@
     mbkT = null; if (mbkBusy || !memoBkReady() || !mbkQ.length) return;
     mbkBusy = true;
     var next = function () {
-      var id = mbkQ.shift(); if (!id) { mbkBusy = false; lsSet('memo_bkmemo', JSON.stringify(mbkSent)); return; }
+      var id = mbkQ.shift(); if (!id) { mbkBusy = false; lsSet('memo_bkmemo', JSON.stringify(mbkSent)); lsSet('memo_verseed', JSON.stringify(verSeed)); return; }
       var send = function (n) {
         if (!n || !/^[A-Za-z0-9_-]{4,80}$/.test(id)) { setTimeout(next, 50); return; }
         memoBkImgQ(noteImgIds(n));
-        var h = memoBkHash(n); if (mbkSent[id] === h) { setTimeout(next, 50); return; }
+        var h = memoBkHash(n);
+        var vput = function (body, cb) {
+          var vd = JSON.stringify({ t: String(n.title || (index[id] && index[id].title) || '').slice(0, 120), a: noteAmount(n) });
+          gasPostJ({ act: 'verput', app: bkApp() + 'M', id: id, data: body, desc: vd }, function (r) { if (r && r.ok) verSeed[id] = 1; cb(); });
+        };
+        if (mbkSent[id] === h) {
+          // 変わっていないメモも、履歴にまだ 1 つもなければ、いまの内容を 1 つ残す（このあと真っ白にされても戻せるように）
+          if (verSeed[id]) { setTimeout(next, 50); return; }
+          vput(JSON.stringify({ v: 1, id: id, n: n, ix: index[id] || null }), function () { if (mbkQ.length % 10 === 0) lsSet('memo_verseed', JSON.stringify(verSeed)); setTimeout(next, 300); });
+          return;
+        }
         var desc = JSON.stringify({ t: String(n.title || (index[id] && index[id].title) || '').slice(0, 120), f: n.folder || (index[id] && index[id].folder) || '' });
         var body = JSON.stringify({ v: 1, id: id, n: n, ix: index[id] || null });
         gasPostJ({ act: 'docput', app: bkApp() + 'M', id: id, data: body, desc: desc }, function (r) {
           if (r && r.ok) mbkSent[id] = h;
           if (mbkQ.length % 10 === 0) lsSet('memo_bkmemo', JSON.stringify(mbkSent));
           // 履歴：変わるたびに 1 つずつ（10 日分。Apps Script が古いと何もしない）
-          var vd = JSON.stringify({ t: String(n.title || (index[id] && index[id].title) || '').slice(0, 120), a: noteAmount(n) });
-          gasPostJ({ act: 'verput', app: bkApp() + 'M', id: id, data: body, desc: vd }, function () { setTimeout(next, 300); });
+          vput(body, function () { setTimeout(next, 300); });
         });
       };
       var loc = (cur && cur.id === id) ? cur : lsJSON(noteKey(id), null);
