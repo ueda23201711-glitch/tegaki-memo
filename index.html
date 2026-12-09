@@ -1532,6 +1532,7 @@
     var m = pages[0];
     for (var f in ln) if (!(f in m) && f !== 'more' && f !== 'strokes' && f !== 'items') m[f] = ln[f];
     if (!m.title && sn.title) m.title = sn.title;
+    if ((sn.tm || 0) > (ln.tm || 0) && sn.title) { m.title = sn.title; m.tm = sn.tm; }   // 名前は、変えた時刻が新しいほう
     if (pages.length > 1) m.more = pages.slice(1); else delete m.more;
     m.id = ln.id || sn.id;
     m.updated = Math.max(ln.updated || 0, sn.updated || 0) + 1;
@@ -1546,7 +1547,7 @@
     var ln = isCur ? cur : lsJSON(noteKey(id), null); if (!ln) return false;
     var m = mergeNotes(ln, sn);
     noteSeen(m);
-    if (index[id]) { index[id].updated = m.updated; saveIndexLocal(); }
+    if (index[id]) { index[id].updated = m.updated; if (m.title) index[id].title = m.title; saveIndexLocal(); if (!isCur && !/hidden/.test($('scr-list').className)) { try { renderList(); } catch (e) {} } }
     if (isCur) {
       cur = m; bindPage(Math.min(pageIdx, pageCount() - 1));
       $('inp-title').value = cur.title || '';
@@ -1581,7 +1582,8 @@
         }
         api('GET', '/notes/' + id + '/updated', undefined, function (err, t) {
           var n = (cur && cur.id === id) ? cur : lsJSON(noteKey(id), null);
-          if (err || !n || !t || t <= (n._b || 0) || t === n.updated) { done(); return; }
+          if (err) { hold[id] = 1; done(); return; }   // クラウドを確かめられないときは送らない（古い内容で上書きしないため。15 秒ごとにやり直す）
+          if (!n || !t || t <= (n._b || 0) || t === n.updated) { done(); return; }
           api('GET', '/notes/' + id, undefined, function (e2, sn) { if (!e2 && sn) mergeInto(id, sn); done(); });
         });
       });
@@ -2209,7 +2211,7 @@
   });
   on($('inp-title'), 'change', function () {
     if (!cur) return;
-    cur.title = $('inp-title').value.replace(/^\s+|\s+$/g, '');
+    cur.title = $('inp-title').value.replace(/^\s+|\s+$/g, ''); cur.tm = now();
     changed();
   });
   on($('btn-back'), 'click', function () { $('inp-title').blur(); closeNote(); });
@@ -3761,9 +3763,10 @@
     if (!name || name === index[id].title) return;
     var b = {}, t = now();
     b['index/' + id + '/title'] = name; b['index/' + id + '/fm'] = t;
-    b['notes/' + id + '/title'] = name;
+    // 本文の側の更新日時も進める（ほかの端末が古い名前のまま上書きしないように。名前は「名前を変えた時刻」が新しいほうを使う）
+    b['notes/' + id + '/title'] = name; b['notes/' + id + '/tm'] = t; b['notes/' + id + '/updated'] = t; b['index/' + id + '/updated'] = t;
     var local = lsJSON(noteKey(id), null);
-    if (local) { local.title = name; cacheNote(local); }
+    if (local) { local.title = name; local.tm = t; cacheNote(local); }
     metaPatch(b);
     exitSelect(); renderList();
   });
