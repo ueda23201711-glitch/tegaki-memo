@@ -1584,11 +1584,19 @@
   function sameJ(a, b) { try { return JSON.stringify(a) === JSON.stringify(b); } catch (e) { return false; } }
   /* ---- 消したことを覚える（gone）：長く通信が切れていた端末と合わせたとき、ほかの端末で消した線・文字が戻らないように ----
      線・文字・画像ごとに目印（key）を作り、消えたものの目印と時刻を note.gone に残す（30 日・最大 800 件） */
+  // 目印はクラウド（Firebase）の名前に使えない文字（. # $ [ ] /）を含めない
+  function goneSafe(k) { return String(k).replace(/[.#$\[\]\/]/g, '_'); }
   function strokeKey(st) {
     var p = st && st.p || [];
-    return 's' + (st.t || '') + (st.k || '') + (st.c || '') + (st.w || '') + ':' + p.length + ':' + p.slice(0, 4).join(',') + ':' + p.slice(-2).join(',');
+    return goneSafe('s' + (st.t || '') + (st.k || '') + (st.c || '') + (st.w || '') + ':' + p.length + ':' + p.slice(0, 4).join(',') + ':' + p.slice(-2).join(','));
   }
-  function itemKey(it) { return it && it.id ? 'i' + it.id : ''; }
+  function itemKey(it) { return it && it.id ? goneSafe('i' + it.id) : ''; }
+  function goneFix(n) {   // 以前の版で付いた、使えない文字の目印を直す
+    if (!n || !n.gone) return n;
+    var g = {}, bad = false; for (var k in n.gone) { var k2 = goneSafe(k); if (k2 !== k) bad = true; g[k2] = n.gone[k]; }
+    if (bad) n.gone = g;
+    return n;
+  }
   function noteKeys(n) {
     var o = {}, pg = function (p) { if (!p) return; each(p.strokes || [], function (st) { o[strokeKey(st)] = 1; }); each(p.items || [], function (it) { var k = itemKey(it); if (k) o[k] = 1; }); };
     if (!n) return o; pg(n); each(n.more || [], pg);
@@ -1630,6 +1638,7 @@
   }
   function mergeNotes(ln, sn) {
     var lps = pagesOf(ln), sps = pagesOf(sn), n = Math.max(lps.length, sps.length), pages = [];
+    goneFix(ln); goneFix(sn);
     var ctx = { lg: ln.gone || {}, sg: sn.gone || {}, lb: ln._b || 0 };
     for (var i = 0; i < n; i++) pages.push(lps[i] && sps[i] ? mergePage(lps[i], sps[i], ctx) : normPage(JSON.parse(JSON.stringify(lps[i] || sps[i]))));
     var m = pages[0];
@@ -1712,6 +1721,7 @@
       var n = (cur && cur.id === id) ? cur : lsJSON(noteKey(id), null);
       if (!n) { delete dirty[id]; return; }
       n._b = n.updated || 0; sentUpd[id] = n._b;   // この版を送る：受け取った端末にとっての「もとの版」
+      goneFix(n);
       body['notes/' + id] = n;
       body['index/' + id] = index[id] || { title: n.title, updated: n.updated };
     });
@@ -3278,6 +3288,7 @@
   function pageCount() { return cur ? 1 + (cur.more ? cur.more.length : 0) : 1; }
   function normPage(p) { if (!p.strokes) p.strokes = []; if (!p.items) p.items = []; if (!p.h) p.h = A4_H; return p; }
   function normNote(n) {
+    goneFix(n);
     if (!n.strokes) n.strokes = [];
     if (!n.items) n.items = [];
     var m = n.more;
