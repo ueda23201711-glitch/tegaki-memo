@@ -3032,16 +3032,21 @@
       var done = false;
       each(list, function (ci) {
         if (done) return;
-        var imgType = null, txtType = null;
-        each(ci.types, function (t) { if (/^image\//.test(t)) imgType = imgType || t; if (t === 'text/plain') txtType = t; });
-        if (imgType && txtType) {
-          // 画像と文字の両方があるとき（Goodnotes で複数の文字を選んでコピーしたときなど）は、文字で貼るか選ぶ
+        var imgType = null, txtType = null, htmlType = null;
+        each(ci.types, function (t) { if (/^image\//.test(t)) imgType = imgType || t; if (t === 'text/plain') txtType = t; if (t === 'text/html') htmlType = t; });
+        if (imgType && (txtType || htmlType)) {
+          // 画像と文字の両方があるとき（Goodnotes で複数の文字を選んでコピーしたときなど）は、
+          // 読める文字があれば文字で貼るか選ぶ。記号だけなど読めないときは画像で貼る
           done = true;
-          ci.getType(txtType).then(function (blob) { var fr = new FileReader(); fr.onload = function () {
-            var t = String(fr.result || '');
-            if (askTextOverImage(t)) openTextDialog(null, t, true);
-            else ci.getType(imgType).then(function (b2) { readImageFile(b2); });
-          }; fr.readAsText(blob); });
+          var getTxt = function (type) {
+            return !type ? Promise.resolve('') : ci.getType(type).then(function (b) { return b.text ? b.text() : new Promise(function (ok) { var fr = new FileReader(); fr.onload = function () { ok(String(fr.result || '')); }; fr.readAsText(b); }); }, function () { return ''; });
+          };
+          Promise.all([getTxt(txtType), getTxt(htmlType)]).then(function (r) {
+            var t = pickClipText(r[0], r[1]);
+            if (t && askTextOverImage(t)) { openTextDialog(null, t, true); return; }
+            if (!t) clipDiag(ci.types, r[0], r[1]);
+            ci.getType(imgType).then(function (b2) { readImageFile(b2); });
+          });
         }
         else if (imgType) { done = true; ci.getType(imgType).then(function (blob) { readImageFile(blob); }); }
         else if (txtType) {
@@ -3061,7 +3066,9 @@
     for (var i = 0; i < items.length; i++) {
       if (items[i].kind === 'file' && /^image\//.test(items[i].type)) {
         e.preventDefault();
-        if (t && askTextOverImage(t)) { openTextDialog(null, t, true); return; }
+        var h = cd.getData('text/html') || '', pt = pickClipText(t, h);
+        if (pt && askTextOverImage(pt)) { openTextDialog(null, pt, true); return; }
+        if (!pt && (t || h)) clipDiag(cd.types, t, h);
         readImageFile(items[i].getAsFile()); return;
       }
     }
@@ -3070,6 +3077,43 @@
   });
 
   // 画像と文字が両方コピーされているとき、文字で貼るかを聞く（URL だけの文字なら画像のまま）
+  // 読める文字（英数字・かな・漢字など）が1つでもあるか
+  function hasReadable(t) { return /[0-9A-Za-z\u00c0-\u024f\u3040-\u30ff\u3400-\u9fff\uf900-\ufaff\uff10-\uff19\uff21-\uff3a\uff41-\uff5a\uff66-\uff9f\uac00-\ud7af]/.test(String(t || '')); }
+  // HTML から、段落・行ごとに改行を入れた文字を取り出す
+  function htmlToLines(h) {
+    try {
+      var doc = new DOMParser().parseFromString(String(h || ''), 'text/html'), out = [];
+      var BLOCK = /^(P|DIV|LI|BR|TR|H[1-6]|UL|OL|TABLE|SECTION|ARTICLE|BLOCKQUOTE|PRE)$/;
+      (function walk(n) {
+        if (n.nodeType === 3) { out.push(n.nodeValue); return; }
+        if (n.nodeType !== 1 || /^(SCRIPT|STYLE|HEAD|TITLE|META)$/.test(n.tagName)) return;
+        var b = BLOCK.test(n.tagName);
+        if (b) out.push('\n');
+        for (var c = n.firstChild; c; c = c.nextSibling) walk(c);
+        if (b) out.push('\n');
+      })(doc.body || doc.documentElement);
+      return out.join('').replace(/[ \t\u00a0]+/g, ' ').split('\n').map(function (l) { return l.replace(/^\s+|\s+$/g, ''); }).filter(function (l) { return l; }).join('\n');
+    } catch (e) { return ''; }
+  }
+  // text/plain と text/html のうち、読める文字のほうを選ぶ（どちらも記号だけなら ''）
+  function pickClipText(plain, html) {
+    var a = String(plain || ''), b = html ? htmlToLines(html) : '';
+    var lines = function (t) { return t.split(/\r?\n/).filter(function (l) { return hasReadable(l); }).length; };
+    if (hasReadable(b) && lines(b) >= lines(a)) return b;
+    return hasReadable(a) ? a : '';
+  }
+  // 読める文字がなかったとき、何がコピーされていたかを1回だけ表示する（原因調べ用）
+  function clipDiag(types, plain, html) {
+    if (lsGet('memo_clip_diag')) return;
+    lsSet('memo_clip_diag', '1');
+    var tl = []; each(types || [], function (x) { tl.push(x); });
+    var codes = []; String(plain || '').slice(0, 30).split('').forEach(function (ch) { codes.push(ch.charCodeAt(0).toString(16)); });
+    alert('【確認用・この画面だけ1回出ます】\nコピーされていた種類: ' + tl.join(', ') +
+      '\n\ntext/plain（' + String(plain || '').length + '文字）: ' + JSON.stringify(String(plain || '').slice(0, 60)) +
+      '\n文字コード: ' + codes.join(' ') +
+      '\n\ntext/html（' + String(html || '').length + '文字）: ' + String(html || '').slice(0, 200) +
+      '\n\n読める文字がなかったので、画像で貼り付けます。');
+  }
   function askTextOverImage(t) {
     t = String(t || '').replace(/^\s+|\s+$/g, '');
     if (!t || /^https?:\/\/\S+$/.test(t)) return false;
