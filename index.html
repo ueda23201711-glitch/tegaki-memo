@@ -1099,6 +1099,7 @@
     <div class="opt"><label>色</label><span id="txt-colors"></span></div>
     <div class="opt"><label>書体</label><select id="txt-font"></select>
       <label style="width:auto; margin-left:12px">大きさ</label> <select id="txt-size"></select></div>
+    <div class="opt hidden" id="txt-split-row"><label style="width:auto"><input type="checkbox" id="txt-split"> 1行ずつ別々の文字にする</label></div>
     <div class="row">
       <button class="primary" id="txt-ok" type="button">決定</button>
       <button id="txt-cancel" type="button">やめる</button>
@@ -3033,10 +3034,19 @@
         if (done) return;
         var imgType = null, txtType = null;
         each(ci.types, function (t) { if (/^image\//.test(t)) imgType = imgType || t; if (t === 'text/plain') txtType = t; });
-        if (imgType) { done = true; ci.getType(imgType).then(function (blob) { readImageFile(blob); }); }
+        if (imgType && txtType) {
+          // 画像と文字の両方があるとき（Goodnotes で複数の文字を選んでコピーしたときなど）は、文字で貼るか選ぶ
+          done = true;
+          ci.getType(txtType).then(function (blob) { var fr = new FileReader(); fr.onload = function () {
+            var t = String(fr.result || '');
+            if (askTextOverImage(t)) openTextDialog(null, t, true);
+            else ci.getType(imgType).then(function (b2) { readImageFile(b2); });
+          }; fr.readAsText(blob); });
+        }
+        else if (imgType) { done = true; ci.getType(imgType).then(function (blob) { readImageFile(blob); }); }
         else if (txtType) {
           done = true;
-          ci.getType(txtType).then(function (blob) { var fr = new FileReader(); fr.onload = function () { var t = String(fr.result || ''); if (memClip && (!t || t === memClip.text)) clipPaste(); else openTextDialog(null, t); }; fr.readAsText(blob); });
+          ci.getType(txtType).then(function (blob) { var fr = new FileReader(); fr.onload = function () { var t = String(fr.result || ''); if (memClip && (!t || t === memClip.text)) clipPaste(); else openTextDialog(null, t, true); }; fr.readAsText(blob); });
         }
       });
       if (!done) { if (memClip) clipPaste(); else alert('貼り付けられる画像や文字がありません。'); }
@@ -3047,13 +3057,25 @@
     var tg = e.target; if (tg && (tg.tagName === 'INPUT' || tg.tagName === 'TEXTAREA')) return;
     var cd = e.clipboardData; if (!cd) return;
     var items = cd.items || [];
-    for (var i = 0; i < items.length; i++) {
-      if (items[i].kind === 'file' && /^image\//.test(items[i].type)) { e.preventDefault(); readImageFile(items[i].getAsFile()); return; }
-    }
     var t = cd.getData && cd.getData('text/plain');
+    for (var i = 0; i < items.length; i++) {
+      if (items[i].kind === 'file' && /^image\//.test(items[i].type)) {
+        e.preventDefault();
+        if (t && askTextOverImage(t)) { openTextDialog(null, t, true); return; }
+        readImageFile(items[i].getAsFile()); return;
+      }
+    }
     if (memClip && (!t || t === memClip.text)) { e.preventDefault(); clipPaste(); return; }
-    if (t) { e.preventDefault(); openTextDialog(null, t); }
+    if (t) { e.preventDefault(); openTextDialog(null, t, true); }
   });
+
+  // 画像と文字が両方コピーされているとき、文字で貼るかを聞く（URL だけの文字なら画像のまま）
+  function askTextOverImage(t) {
+    t = String(t || '').replace(/^\s+|\s+$/g, '');
+    if (!t || /^https?:\/\/\S+$/.test(t)) return false;
+    var lines = t.split(/\r?\n/).filter(function (l) { return /\S/.test(l); }).length;
+    return confirm('文字も一緒にコピーされています' + (lines > 1 ? '（' + lines + '行）' : '') + '。\n文字として貼り付けますか？\n\n「キャンセル」で画像として貼り付けます。');
+  }
 
   /* ---- 文字の入力画面 ---- */
   var dlgItemId = null, dlgColor = TCOLORS[0], dlgSizeInit = '';
@@ -3076,9 +3098,16 @@
     if (!hit) { more.className = 'sw on'; more.style.background = dlgColor; more.textContent = ''; }
     else { more.className = 'sw'; more.style.background = 'conic-gradient(red,yellow,lime,aqua,blue,magenta,red)'; if (more.style.background.indexOf('gradient') < 0) { more.style.background = '#fff'; more.textContent = '+'; } }
   }
-  function openTextDialog(id, text) {
+  var dlgFromPaste = false;
+  function syncSplitRow() {
+    var multi = !dlgItemId && /\S[^\n]*\n+\s*\S/.test($('txt-in').value);
+    $('txt-split-row').className = 'opt' + (multi ? '' : ' hidden');
+  }
+  on($('txt-in'), 'input', syncSplitRow);
+  function openTextDialog(id, text, fromPaste) {
     if (!cur) return;
     var it = id ? findItem(id) : null;
+    dlgFromPaste = !!fromPaste && !it;
     var last = lsJSON('memo_text_style', { c: TCOLORS[0], f: 'g', s: '40' });
     dlgItemId = it ? it.id : null;
     $('txt-in').value = it ? (it.tx || '') : (text || '');
@@ -3089,6 +3118,8 @@
     $('txt-size').value = found ? sz : '40';
     dlgSizeInit = $('txt-size').value;
     markColor();
+    $('txt-split').checked = dlgFromPaste;   // 貼り付けた文字は、はじめから「1行ずつ」にしておく
+    syncSplitRow();
     $('text-dlg').className = '';
     setTimeout(function () { try { $('txt-in').focus(); } catch (e) {} }, 50);
   }
@@ -3102,6 +3133,22 @@
     closeTextDialog();
     var it = dlgItemId ? findItem(dlgItemId) : null;
     if (!text) { if (it) { pushHistory(); pg.items.splice(pg.items.indexOf(it), 1); selectedId = null; renderItems(); changed(); } return; }
+    var parts = text.split(/\r?\n/).map(function (l) { return l.replace(/^\s+|\s+$/g, ''); }).filter(function (l) { return l; });
+    if (!it && parts.length > 1 && $('txt-split').checked && $('txt-split-row').className.indexOf('hidden') < 0) {
+      // 1行ずつ別々の文字として、上から順に並べる
+      pushHistory();
+      var prev = null, sz = Number(style.s), z = topZ();
+      each(parts, function (line) {
+        var n = { id: newId(), k: 'txt', tx: line, c: style.c, f: style.f, s: sz, x: 0, y: Math.round(PAGE_H * 0.3), w: Math.round(PAGE_W * 0.8), z: ++z };
+        fitTextW(n);
+        if (!prev) placeInFreeSpace(n);
+        else { n.x = prev.x; n.y = prev.y + Math.ceil(sz * 1.35 + 12) + 6; fitTextW(n); }
+        pg.items.push(n); prev = n;
+      });
+      setTool('select');
+      selectedId = prev.id; renderItems(); changed();
+      return;
+    }
     pushHistory();
     if (it) {
       // 大きさの欄を変えたときだけ変更（つまみで変えた大きさは保つ）
