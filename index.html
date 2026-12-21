@@ -3029,51 +3029,53 @@
     if (!cur) return;
     if (memClip && !(navigator.clipboard && navigator.clipboard.read)) { clipPaste(); return; }
     navigator.clipboard.read().then(function (list) {
-      var done = false;
+      // コピーされたものが複数の束に分かれていることがあるので、全部の束から画像・文字・HTML を集める
+      var img = null, plainSrc = null, htmlSrc = null, types = [];
       each(list, function (ci) {
-        if (done) return;
-        var imgType = null, txtType = null, htmlType = null;
-        each(ci.types, function (t) { if (/^image\//.test(t)) imgType = imgType || t; if (t === 'text/plain') txtType = t; if (t === 'text/html') htmlType = t; });
-        if (imgType && (txtType || htmlType)) {
-          // 画像と文字の両方があるとき（Goodnotes で複数の文字を選んでコピーしたときなど）は、
-          // 読める文字があれば文字で貼るか選ぶ。記号だけなど読めないときは画像で貼る
-          done = true;
-          var getTxt = function (type) {
-            return !type ? Promise.resolve('') : ci.getType(type).then(function (b) { return b.text ? b.text() : new Promise(function (ok) { var fr = new FileReader(); fr.onload = function () { ok(String(fr.result || '')); }; fr.readAsText(b); }); }, function () { return ''; });
-          };
-          Promise.all([getTxt(txtType), getTxt(htmlType)]).then(function (r) {
-            var t = pickClipText(r[0], r[1]);
-            if (t && askTextOverImage(t)) { openTextDialog(null, t, true); return; }
-            if (!t) clipDiag(ci.types, r[0], r[1]);
-            ci.getType(imgType).then(function (b2) { readImageFile(b2); });
-          });
-        }
-        else if (imgType) { done = true; ci.getType(imgType).then(function (blob) { readImageFile(blob); }); }
-        else if (txtType) {
-          done = true;
-          ci.getType(txtType).then(function (blob) { var fr = new FileReader(); fr.onload = function () { var t = String(fr.result || ''); if (memClip && (!t || t === memClip.text)) clipPaste(); else openTextDialog(null, t, true); }; fr.readAsText(blob); });
-        }
+        each(ci.types, function (t) {
+          types.push(t);
+          if (/^image\//.test(t) && !img) img = [ci, t];
+          if (t === 'text/plain' && !plainSrc) plainSrc = [ci, t];
+          if (t === 'text/html' && !htmlSrc) htmlSrc = [ci, t];
+        });
       });
-      if (!done) { if (memClip) clipPaste(); else alert('貼り付けられる画像や文字がありません。'); }
+      var getTxt = function (src) {
+        return !src ? Promise.resolve('') : src[0].getType(src[1]).then(function (b) { return b.text ? b.text() : new Promise(function (ok) { var fr = new FileReader(); fr.onload = function () { ok(String(fr.result || '')); }; fr.readAsText(b); }); }, function () { return ''; });
+      };
+      Promise.all([getTxt(plainSrc), getTxt(htmlSrc)]).then(function (r) {
+        handlePasted(types, r[0], r[1], img ? function () { img[0].getType(img[1]).then(function (blob) { readImageFile(blob); }); } : null);
+      });
     }, function () { if (memClip) clipPaste(); else alert('貼り付けできませんでした。画像や文字をコピーしてから、もう一度押してください。'); });
   });
+  // 貼り付けたものの振り分け（ボタンとキーボードの両方から使う）
+  //   読める文字があれば文字で（画像もあるときは確認）、記号だけなど読めない文字は使わない
+  function handlePasted(types, plain, html, pasteImage) {
+    plain = String(plain || ''); html = String(html || '');
+    var t = pickClipText(plain, html);
+    if (pasteImage) {
+      if (t && askTextOverImage(t)) { openTextDialog(null, t, true); return; }
+      if (!t && (plain || html)) clipDiag(types, plain, html);
+      pasteImage(); return;
+    }
+    if (memClip && (!plain || plain === memClip.text)) { clipPaste(); return; }
+    if (t) { openTextDialog(null, t, true); return; }
+    if (plain || html) {
+      clipDiag(types, plain, html, true);
+      alert('コピーされた中に、読める文字がありませんでした（記号だけでした）。\nGoodnotes でまとめて選んだときは、タスクを1つのテキストボックスに1行ずつ書いてコピーしてください。');
+      return;
+    }
+    alert('貼り付けられる画像や文字がありません。');
+  }
   on(document, 'paste', function (e) {
     if (!cur || $('scr-edit').className.indexOf('hidden') >= 0) return;
     var tg = e.target; if (tg && (tg.tagName === 'INPUT' || tg.tagName === 'TEXTAREA')) return;
     var cd = e.clipboardData; if (!cd) return;
-    var items = cd.items || [];
-    var t = cd.getData && cd.getData('text/plain');
-    for (var i = 0; i < items.length; i++) {
-      if (items[i].kind === 'file' && /^image\//.test(items[i].type)) {
-        e.preventDefault();
-        var h = cd.getData('text/html') || '', pt = pickClipText(t, h);
-        if (pt && askTextOverImage(pt)) { openTextDialog(null, pt, true); return; }
-        if (!pt && (t || h)) clipDiag(cd.types, t, h);
-        readImageFile(items[i].getAsFile()); return;
-      }
-    }
-    if (memClip && (!t || t === memClip.text)) { e.preventDefault(); clipPaste(); return; }
-    if (t) { e.preventDefault(); openTextDialog(null, t, true); }
+    var items = cd.items || [], file = null;
+    for (var i = 0; i < items.length; i++) if (!file && items[i].kind === 'file' && /^image\//.test(items[i].type)) file = items[i].getAsFile();
+    var plain = (cd.getData && cd.getData('text/plain')) || '', html = (cd.getData && cd.getData('text/html')) || '';
+    if (!file && !plain && !html && !memClip) return;
+    e.preventDefault();
+    handlePasted(cd.types, plain, html, file ? function () { readImageFile(file); } : null);
   });
 
   // 画像と文字が両方コピーされているとき、文字で貼るかを聞く（URL だけの文字なら画像のまま）
@@ -3103,16 +3105,16 @@
     return hasReadable(a) ? a : '';
   }
   // 読める文字がなかったとき、何がコピーされていたかを1回だけ表示する（原因調べ用）
-  function clipDiag(types, plain, html) {
-    if (lsGet('memo_clip_diag')) return;
-    lsSet('memo_clip_diag', '1');
+  function clipDiag(types, plain, html, noImage) {
+    if (lsGet('memo_clip_diag2')) return;
+    lsSet('memo_clip_diag2', '1');
     var tl = []; each(types || [], function (x) { tl.push(x); });
     var codes = []; String(plain || '').slice(0, 30).split('').forEach(function (ch) { codes.push(ch.charCodeAt(0).toString(16)); });
     alert('【確認用・この画面だけ1回出ます】\nコピーされていた種類: ' + tl.join(', ') +
       '\n\ntext/plain（' + String(plain || '').length + '文字）: ' + JSON.stringify(String(plain || '').slice(0, 60)) +
       '\n文字コード: ' + codes.join(' ') +
       '\n\ntext/html（' + String(html || '').length + '文字）: ' + String(html || '').slice(0, 200) +
-      '\n\n読める文字がなかったので、画像で貼り付けます。');
+      (noImage ? '' : '\n\n読める文字がなかったので、画像で貼り付けます。'));
   }
   function askTextOverImage(t) {
     t = String(t || '').replace(/^\s+|\s+$/g, '');
