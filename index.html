@@ -1101,7 +1101,7 @@
       <label style="width:auto; margin-left:12px">大きさ</label> <select id="txt-size"></select></div>
     <div class="opt hidden" id="txt-split-row"><label style="width:auto"><input type="checkbox" id="txt-split"> 1行ずつ別々の文字にする</label></div>
     <div class="row">
-      <span style="float:right; font-size:11px; color:#9aa6ad; line-height:34px">貼付 v277</span>
+      <span style="float:right; font-size:11px; color:#9aa6ad; line-height:34px">貼付 v278</span>
       <button class="primary" id="txt-ok" type="button">決定</button>
       <button id="txt-cancel" type="button">やめる</button>
     </div>
@@ -3103,9 +3103,12 @@
     var a = String(plain || ''), b = html ? htmlToLines(html) : '';
     var lines = function (t) { return t.split(/\r?\n/).filter(function (l) { return hasReadable(l); }).length; };
     // 記号だけの行（' 「 — など、Goodnotes が文字以外のものの代わりに入れるもの）は捨てる
-    var clean = function (t) { return t.split(/\r?\n/).filter(function (l) { return hasReadable(l); }).join('\n'); };
-    if (hasReadable(b) && lines(b) >= lines(a)) return clean(b);
-    return hasReadable(a) ? clean(a) : '';
+    // Goodnotes は、囲んだ中の手書きの小さな線を文字に読み替えて入れてくる（「一」「'」など1文字の行）。2文字未満の行は捨てる
+    var ok = function (l) { var k = 0; for (var i = 0; i < l.length; i++) if (hasReadable(l.charAt(i))) k++; return k >= 2; };
+    var clean = function (t) { return t.split(/\r?\n/).filter(ok).join('\n'); };
+    var cb = clean(b), ca = clean(String(a));
+    if (cb && cb.split('\n').length >= (ca ? ca.split('\n').length : 0)) return cb;
+    return ca;
   }
   // 読める文字がなかったとき、何がコピーされていたかを1回だけ表示する（原因調べ用）
   function clipDiag(types, plain, html, noImage) {
