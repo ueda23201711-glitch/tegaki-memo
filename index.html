@@ -991,6 +991,7 @@
         <button id="ib-fit" type="button" title="折り返さずに1行で表示する">↔ 1行に</button>
         <button id="ib-front" type="button">前面へ</button>
         <button id="ib-dup" type="button">複製</button>
+        <button id="ib-ocr" type="button" class="hidden" title="画像の中の文字を読み取って、1行ずつの文字にする">🔤 文字に</button>
         <button id="ib-del" class="danger" type="button">削除</button>
       </div>
       <div id="lasso-bar" class="hidden">
@@ -1101,7 +1102,7 @@
       <label style="width:auto; margin-left:12px">大きさ</label> <select id="txt-size"></select></div>
     <div class="opt hidden" id="txt-split-row"><label style="width:auto"><input type="checkbox" id="txt-split"> 1行ずつ別々の文字にする</label></div>
     <div class="row">
-      <span style="float:right; font-size:11px; color:#9aa6ad; line-height:34px">貼付 v278</span>
+      <span style="float:right; font-size:11px; color:#9aa6ad; line-height:34px">貼付 v279</span>
       <button class="primary" id="txt-ok" type="button">決定</button>
       <button id="txt-cancel" type="button">やめる</button>
     </div>
@@ -2976,6 +2977,7 @@
     bar.className = '';
     $('ib-edit').className = it.k === 'txt' ? '' : 'hidden';
     $('ib-fit').className = it.k === 'txt' ? '' : 'hidden';
+    $('ib-ocr').className = it.k === 'img' && gasUrl ? '' : 'hidden';
     var top = it.y * scale - 42;
     if (top < 4) top = (it.y + (it.h || 0)) * scale + 20;
     bar.style.left = Math.max(4, Math.min(it.x * scale, $('page').clientWidth - 210)) + 'px';
@@ -3044,18 +3046,33 @@
         return !src ? Promise.resolve('') : src[0].getType(src[1]).then(function (b) { return b.text ? b.text() : new Promise(function (ok) { var fr = new FileReader(); fr.onload = function () { ok(String(fr.result || '')); }; fr.readAsText(b); }); }, function () { return ''; });
       };
       Promise.all([getTxt(plainSrc), getTxt(htmlSrc)]).then(function (r) {
-        handlePasted(types, r[0], r[1], img ? function () { img[0].getType(img[1]).then(function (blob) { readImageFile(blob); }); } : null);
+        handlePasted(types, r[0], r[1], img ? function (cb) { img[0].getType(img[1]).then(cb); } : null);
       });
     }, function () { if (memClip) clipPaste(); else alert('貼り付けできませんでした。画像や文字をコピーしてから、もう一度押してください。'); });
   });
   // 貼り付けたものの振り分け（ボタンとキーボードの両方から使う）
   //   読める文字があれば文字で（画像もあるときは確認）、記号だけなど読めない文字は使わない
-  function handlePasted(types, plain, html, pasteImage) {
+  function handlePasted(types, plain, html, getImg) {
     plain = String(plain || ''); html = String(html || '');
     var t = pickClipText(plain, html);
-    if (pasteImage) {
+    if (getImg) {
+      var pasteImage = function () { getImg(function (blob) { readImageFile(blob); }); };
       if (t && askTextOverImage(t)) { openTextDialog(null, t, true); return; }
-      if (!t && (plain || html)) clipDiag(types, plain, html);
+      // Goodnotes などで、文字（打ち込んだもの）をまとめてコピーすると画像だけになる → 画像の文字を読み取るか聞く
+      if (gasUrl && (plain || html) && confirm('画像の中の文字を読み取って、1行ずつの文字として貼り付けますか？\n（Goodnotes でまとめてコピーしたときなど）\n\n「キャンセル」で画像のまま貼り付けます。')) {
+        getImg(function (blob) {
+          ocrPrep(blob, function (dataUrl) {
+            if (!dataUrl) { pasteImage(); return; }
+            ocrDataUrl(dataUrl, function (text, err) {
+              if (text) { openTextDialog(null, text, true); return; }
+              alert(err ? ocrErrText(err) + '\n\n画像のまま貼り付けます。' : '画像から文字を読み取れませんでした。画像のまま貼り付けます。');
+              pasteImage();
+            });
+          });
+        });
+        return;
+      }
+      if (!t && (plain || html) && !gasUrl) clipDiag(types, plain, html);
       pasteImage(); return;
     }
     if (memClip && (!plain || plain === memClip.text)) { clipPaste(); return; }
@@ -3076,10 +3093,62 @@
     var plain = (cd.getData && cd.getData('text/plain')) || '', html = (cd.getData && cd.getData('text/html')) || '';
     if (!file && !plain && !html && !memClip) return;
     e.preventDefault();
-    handlePasted(cd.types, plain, html, file ? function () { readImageFile(file); } : null);
+    handlePasted(cd.types, plain, html, file ? function (cb) { cb(file); } : null);
   });
 
   // 画像と文字が両方コピーされているとき、文字で貼るかを聞く（URL だけの文字なら画像のまま）
+  /* ---- 画像の中の文字を読み取る（Apps Script → Google ドライブの文字読み取り） ---- */
+  // 送る前に、長い辺 2400px までの JPEG にする（大きすぎると送るのに時間がかかる）
+  function ocrPrep(blob, cb) {
+    var fr = new FileReader();
+    fr.onload = function () {
+      var im = new Image();
+      im.onload = function () {
+        try {
+          var w = im.naturalWidth || im.width, h = im.naturalHeight || im.height, r = Math.min(1, 2400 / Math.max(w, h));
+          var c = document.createElement('canvas'); c.width = Math.round(w * r); c.height = Math.round(h * r);
+          var x = c.getContext('2d'); x.fillStyle = '#fff'; x.fillRect(0, 0, c.width, c.height); x.drawImage(im, 0, 0, c.width, c.height);
+          cb(c.toDataURL('image/jpeg', 0.92));
+        } catch (e) { cb(String(fr.result || '')); }
+      };
+      im.onerror = function () { cb(null); };
+      im.src = String(fr.result || '');
+    };
+    fr.onerror = function () { cb(null); };
+    fr.readAsDataURL(blob);
+  }
+  function ocrDataUrl(dataUrl, cb) {
+    if (!gasUrl) { cb(null, 'nourl'); return; }
+    var was = syncState.text, wasErr = syncState.err;
+    setSync('画像の文字を読み取り中…');
+    gasPostJ({ act: 'ocr', data: dataUrl, lang: 'ja' }, function (r, err) {
+      setSync(was, wasErr);
+      if (err || !r || !r.ok) { cb(null, err || (r && r.error) || 'error'); return; }
+      cb(pickClipText(String(r.text || ''), ''), null);
+    }, 2);
+  }
+  function ocrErrText(e) {
+    e = String(e || '');
+    if (e === 'act') return '文字の読み取りには、Apps Script のコードを新しい版（' + GAS_VER_LATEST + '）に貼り替えて、「新バージョン」でデプロイする必要があります（「⚙ 翻訳の設定」から）。';
+    if (e === 'nourl') return '文字の読み取りには「⚙ 翻訳の設定」（Apps Script）が必要です。';
+    if (e === 'timeout' || e === 'net') return 'Apps Script につながりませんでした。';
+    return '文字を読み取れませんでした。（' + e.replace(/^Error:\s*/, '').slice(0, 120) + '）';
+  }
+  var dlgReplaceImg = null;   // 「🔤 文字に」で読み取った画像（文字を置いたら画像は消す）
+  on($('ib-ocr'), 'click', function (e) {
+    e.stopPropagation();
+    var it = findItem(selectedId); if (!it || it.k !== 'img') return;
+    var imgId = it.id;
+    getImage(it.src, function (data) {
+      if (!data) { alert('画像を読み込めませんでした。'); return; }
+      ocrDataUrl(data, function (text, err) {
+        if (!text) { alert(err ? ocrErrText(err) : '画像から文字を読み取れませんでした。'); return; }
+        openTextDialog(null, text, true);
+        dlgReplaceImg = imgId;
+      });
+    });
+  });
+
   // 読める文字（英数字・かな・漢字など）が1つでもあるか
   function hasReadable(t) { return /[0-9A-Za-z\u00c0-\u024f\u3040-\u30ff\u3400-\u9fff\uf900-\ufaff\uff10-\uff19\uff21-\uff3a\uff41-\uff5a\uff66-\uff9f\uac00-\ud7af]/.test(String(t || '')); }
   // HTML から、段落・行ごとに改行を入れた文字を取り出す
@@ -3160,6 +3229,7 @@
     if (!cur) return;
     var it = id ? findItem(id) : null;
     dlgFromPaste = !!fromPaste && !it;
+    dlgReplaceImg = null;
     var last = lsJSON('memo_text_style', { c: TCOLORS[0], f: 'g', s: '40' });
     dlgItemId = it ? it.id : null;
     $('txt-in').value = it ? (it.tx || '') : (text || '');
@@ -3177,7 +3247,12 @@
   }
   function closeTextDialog() { $('text-dlg').className = 'hidden'; try { $('txt-in').blur(); } catch (e) {} }
   on($('btn-text'), 'click', function () { openTextDialog(null, ''); });
-  on($('txt-cancel'), 'click', closeTextDialog);
+  on($('txt-cancel'), 'click', function () { dlgReplaceImg = null; closeTextDialog(); });
+  // 「🔤 文字に」から来たときは、文字を置いたあと元の画像を消す（元に戻すで戻せる）
+  function dropReplacedImage() {
+    var rid = dlgReplaceImg; dlgReplaceImg = null; if (!rid) return;
+    var im = findItem(rid); if (im) pg.items.splice(pg.items.indexOf(im), 1);
+  }
   on($('txt-ok'), 'click', function () {
     var text = $('txt-in').value.replace(/\s+$/, '');
     var style = { c: dlgColor, f: $('txt-font').value, s: $('txt-size').value };
@@ -3193,10 +3268,11 @@
       each(parts, function (line) {
         var n = { id: newId(), k: 'txt', tx: line, c: style.c, f: style.f, s: sz, x: 0, y: Math.round(PAGE_H * 0.3), w: Math.round(PAGE_W * 0.8), z: ++z };
         fitTextW(n);
-        if (!prev) placeInFreeSpace(n);
+        if (!prev) { var ri = dlgReplaceImg && findItem(dlgReplaceImg); if (ri) { n.x = ri.x; n.y = ri.y; fitTextW(n); } else placeInFreeSpace(n); }
         else { n.x = prev.x; n.y = prev.y + Math.ceil(sz * 1.35 + 12) + 6; fitTextW(n); }
         pg.items.push(n); prev = n;
       });
+      dropReplacedImage();
       setTool('select');
       selectedId = prev.id; renderItems(); changed();
       return;
@@ -3211,6 +3287,7 @@
       fitTextW(it);
       placeInFreeSpace(it);
       pg.items.push(it);
+      dropReplacedImage();
       setTool('select');
     }
     selectedId = it.id; renderItems(); changed();
@@ -10247,7 +10324,7 @@
 
   // 翻訳の設定
   // Apps Script のコードの版。コードを変えたら必ず上げる（コードの1行目と、アプリの表示に出る）
-  var GAS_VER_LATEST = '2026-12-09a';
+  var GAS_VER_LATEST = '2026-12-21a';
   var GAS_CODE = [
     "// バージョン: " + GAS_VER_LATEST + "（英文リーダー・手書きメモ 共通。アプリの「⚙ 翻訳の設定」に出る最新の版と同じか確かめてください）",
     "var GAS_VER = \"" + GAS_VER_LATEST + "\";",
@@ -10537,6 +10614,8 @@
     "      var df = bkSave(\"doc-\" + ap + \"-\" + di + \".json\", String(b.data || \"\"));",
     "      try { df.setDescription(String(b.desc || \"\").slice(0, 1000)); } catch (e) {}",
     "      out = { ok: true };",
+    "    } else if (b.act === \"ocr\") {   // 手書きメモ：画像の中の文字を読み取る",
+    "      out = ocrImage(String(b.data || \"\"), String(b.lang || \"ja\"));",
     "    } else if (b.act === \"verput\") {   // メモの履歴：変わるたびに 1 つずつ残す（10 日分。古いものは 1 時間に 1 つまで減らす。新しい 5 つは必ず残す）",
     "      var vap = String(b.app || \"\"), vid = String(b.id || \"\");",
     "      if (!/^[A-Za-z0-9_-]{8,40}$/.test(vap) || !/^[A-Za-z0-9_-]{4,80}$/.test(vid)) throw new Error(\"id\");",
@@ -10923,6 +11002,30 @@
     "  str(\"RIFF\"); put(36 + n, 4); str(\"WAVE\"); str(\"fmt \"); put(16, 4); put(1, 2); put(1, 2);",
     "  put(rate, 4); put(rate * 2, 4); put(2, 2); put(16, 2); str(\"data\"); put(n, 4);",
     "  return h;",
+    "}",
+    "// 手書きメモ：画像の中の文字を読み取る（Google ドライブの文字読み取り）。読み取りに使った一時ファイルはすぐに完全に消す",
+    "function ocrImage(dataUrl, lang) {",
+    "  var m = /^data:([^;,]+);base64,(.*)$/.exec(dataUrl), type = m ? m[1] : \"image/png\", raw = m ? m[2] : dataUrl;",
+    "  if (!/^image\\/(png|jpeg|gif|webp|bmp)$/.test(type)) throw new Error(\"type \" + type);",
+    "  if (!/^[a-z]{2}(-[A-Za-z]{2,4})?$/.test(lang)) lang = \"ja\";",
+    "  var bytes = Utilities.base64Decode(raw);",
+    "  if (bytes.length > 15 * 1024 * 1024) throw new Error(\"big\");",
+    "  var tok = ScriptApp.getOAuthToken(), bd = \"ocr\" + Utilities.getUuid().replace(/-/g, \"\");",
+    "  var meta = JSON.stringify({ name: \"手書きメモの文字読み取り（一時・自動で消えます）\", mimeType: \"application/vnd.google-apps.document\" });",
+    "  var head = Utilities.newBlob(\"--\" + bd + \"\\r\\nContent-Type: application/json; charset=UTF-8\\r\\n\\r\\n\" + meta + \"\\r\\n--\" + bd + \"\\r\\nContent-Type: \" + type + \"\\r\\n\\r\\n\").getBytes();",
+    "  var tail = Utilities.newBlob(\"\\r\\n--\" + bd + \"--\\r\\n\").getBytes();",
+    "  var r = UrlFetchApp.fetch(\"https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&fields=id&ocrLanguage=\" + lang, {",
+    "    method: \"post\", contentType: \"multipart/related; boundary=\" + bd, payload: head.concat(bytes, tail),",
+    "    headers: { Authorization: \"Bearer \" + tok }, muteHttpExceptions: true });",
+    "  if (r.getResponseCode() >= 300) throw new Error(\"ocr \" + r.getResponseCode() + \" \" + r.getContentText().slice(0, 200));",
+    "  var id = JSON.parse(r.getContentText()).id;",
+    "  try {",
+    "    var t = UrlFetchApp.fetch(\"https://www.googleapis.com/drive/v3/files/\" + id + \"/export?mimeType=text%2Fplain\", { headers: { Authorization: \"Bearer \" + tok }, muteHttpExceptions: true });",
+    "    if (t.getResponseCode() >= 300) throw new Error(\"export \" + t.getResponseCode() + \" \" + t.getContentText().slice(0, 200));",
+    "    return { ok: true, text: t.getBlob().getDataAsString(\"UTF-8\").replace(/^\\uFEFF/, \"\") };",
+    "  } finally {",
+    "    try { UrlFetchApp.fetch(\"https://www.googleapis.com/drive/v3/files/\" + id, { method: \"delete\", headers: { Authorization: \"Bearer \" + tok }, muteHttpExceptions: true }); } catch (e) {}",
+    "  }",
     "}"
   ].join('\n');
   on($('btn-rd-set'), 'click', function () {
