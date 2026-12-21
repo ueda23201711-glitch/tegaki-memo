@@ -1102,7 +1102,7 @@
       <label style="width:auto; margin-left:12px">大きさ</label> <select id="txt-size"></select></div>
     <div class="opt hidden" id="txt-split-row"><label style="width:auto"><input type="checkbox" id="txt-split"> 1行ずつ別々の文字にする</label></div>
     <div class="row">
-      <span style="float:right; font-size:11px; color:#9aa6ad; line-height:34px">貼付 v279</span>
+      <span style="float:right; font-size:11px; color:#9aa6ad; line-height:34px">貼付 v280</span>
       <button class="primary" id="txt-ok" type="button">決定</button>
       <button id="txt-cancel" type="button">やめる</button>
     </div>
@@ -3045,8 +3045,11 @@
       var getTxt = function (src) {
         return !src ? Promise.resolve('') : src[0].getType(src[1]).then(function (b) { return b.text ? b.text() : new Promise(function (ok) { var fr = new FileReader(); fr.onload = function () { ok(String(fr.result || '')); }; fr.readAsText(b); }); }, function () { return ''; });
       };
-      Promise.all([getTxt(plainSrc), getTxt(htmlSrc)]).then(function (r) {
-        handlePasted(types, r[0], r[1], img ? function (cb) { img[0].getType(img[1]).then(cb); } : null);
+      // 画像も先に受け取っておく（確認の画面を出したあとでは、受け取れないことがある）
+      var getBlob = !img ? Promise.resolve(null) : img[0].getType(img[1]).then(function (b) { return b; }, function () { return null; });
+      Promise.all([getTxt(plainSrc), getTxt(htmlSrc), getBlob]).then(function (r) {
+        var blob = r[2];
+        handlePasted(types, r[0], r[1], blob ? function (cb) { cb(blob); } : null);
       });
     }, function () { if (memClip) clipPaste(); else alert('貼り付けできませんでした。画像や文字をコピーしてから、もう一度押してください。'); });
   });
@@ -3060,9 +3063,10 @@
       if (t && askTextOverImage(t)) { openTextDialog(null, t, true); return; }
       // Goodnotes などで、文字（打ち込んだもの）をまとめてコピーすると画像だけになる → 画像の文字を読み取るか聞く
       if (gasUrl && (plain || html) && confirm('画像の中の文字を読み取って、1行ずつの文字として貼り付けますか？\n（Goodnotes でまとめてコピーしたときなど）\n\n「キャンセル」で画像のまま貼り付けます。')) {
+        ocrBusy('画像を準備中…');
         getImg(function (blob) {
           ocrPrep(blob, function (dataUrl) {
-            if (!dataUrl) { pasteImage(); return; }
+            if (!dataUrl) { ocrBusy(''); alert('画像を読み込めませんでした。画像のまま貼り付けます。'); pasteImage(); return; }
             ocrDataUrl(dataUrl, function (text, err) {
               if (text) { openTextDialog(null, text, true); return; }
               alert(err ? ocrErrText(err) + '\n\n画像のまま貼り付けます。' : '画像から文字を読み取れませんでした。画像のまま貼り付けます。');
@@ -3117,19 +3121,51 @@
     fr.onerror = function () { cb(null); };
     fr.readAsDataURL(blob);
   }
+  // 読み取り中の表示（画面の真ん中）
+  function ocrBusy(t) {
+    var el = $('ocr-busy');
+    if (!el) {
+      el = document.createElement('div'); el.id = 'ocr-busy';
+      el.style.cssText = 'position:fixed;left:50%;top:40%;transform:translate(-50%,-50%);background:rgba(30,40,46,.92);color:#fff;padding:16px 22px;border-radius:12px;font-size:16px;z-index:80;max-width:80%;text-align:center;line-height:1.5';
+      document.body.appendChild(el);
+    }
+    el.textContent = t || ''; el.style.display = t ? '' : 'none';
+  }
+  // 返事をそのまま受け取れればそれで。だめなら（iPad などで返事が読めないとき）、送るだけ送って、結果をあとから取りに行く
   function ocrDataUrl(dataUrl, cb) {
     if (!gasUrl) { cb(null, 'nourl'); return; }
-    var was = syncState.text, wasErr = syncState.err;
-    setSync('画像の文字を読み取り中…');
-    gasPostJ({ act: 'ocr', data: dataUrl, lang: 'ja' }, function (r, err) {
-      setSync(was, wasErr);
-      if (err || !r || !r.ok) { cb(null, err || (r && r.error) || 'error'); return; }
-      cb(pickClipText(String(r.text || ''), ''), null);
-    }, 2);
+    var t0 = now(), fin = false;
+    var end = function (text, err) { if (fin) return; fin = true; clearInterval(tick); ocrBusy(''); cb(text, err); };
+    var tick = setInterval(function () { ocrBusy('画像の文字を読み取り中…（' + Math.round((now() - t0) / 1000) + '秒）'); }, 1000);
+    ocrBusy('画像の文字を読み取り中…');
+    var jid = (now().toString(36) + Math.random().toString(36).slice(2, 10)).replace(/[^a-z0-9]/g, '');
+    var body = { act: 'ocr', data: dataUrl, lang: 'ja', id: jid };
+    var got = function (r) {
+      if (!r || !r.ok) { end(null, (r && r.error) || 'error'); return; }
+      end(pickClipText(String(r.text || ''), ''), null);
+    };
+    gasPostJ(body, function (r, err) {
+      if (fin) return;
+      if (r) { got(r); return; }
+      // 返事が読めなかった：もう一度、返事を待たずに送って、結果を取りに行く（2秒おき・最大 2 分）
+      gasPostBlind(body, function () {});
+      var poll = function () {
+        if (fin) return;
+        if (now() - t0 > 150000) { end(null, err || 'timeout'); return; }
+        gasCall({ ocr: jid }, function (d) {
+          if (fin) return;
+          if (d && d.ok && d.wait) { setTimeout(poll, 2000); return; }
+          if (d && d.ok && typeof d.text !== 'string') { end(null, 'old'); return; }   // 古い Apps Script（結果を返す仕組みがない）
+          if (d && (d.ok || d.error)) { got(d); return; }
+          setTimeout(poll, 3000);
+        });
+      };
+      setTimeout(poll, 3000);
+    }, 3);   // 3 = やり直しはしない（すぐ次の方法へ）
   }
   function ocrErrText(e) {
     e = String(e || '');
-    if (e === 'act') return '文字の読み取りには、Apps Script のコードを新しい版（' + GAS_VER_LATEST + '）に貼り替えて、「新バージョン」でデプロイする必要があります（「⚙ 翻訳の設定」から）。';
+    if (e === 'act' || e === 'old') return '文字の読み取りには、Apps Script のコードを新しい版（' + GAS_VER_LATEST + '）に貼り替えて、「新バージョン」でデプロイする必要があります（「⚙ 翻訳の設定」から）。';
     if (e === 'nourl') return '文字の読み取りには「⚙ 翻訳の設定」（Apps Script）が必要です。';
     if (e === 'timeout' || e === 'net') return 'Apps Script につながりませんでした。';
     return '文字を読み取れませんでした。（' + e.replace(/^Error:\s*/, '').slice(0, 120) + '）';
@@ -10324,7 +10360,7 @@
 
   // 翻訳の設定
   // Apps Script のコードの版。コードを変えたら必ず上げる（コードの1行目と、アプリの表示に出る）
-  var GAS_VER_LATEST = '2026-12-21a';
+  var GAS_VER_LATEST = '2026-12-21b';
   var GAS_CODE = [
     "// バージョン: " + GAS_VER_LATEST + "（英文リーダー・手書きメモ 共通。アプリの「⚙ 翻訳の設定」に出る最新の版と同じか確かめてください）",
     "var GAS_VER = \"" + GAS_VER_LATEST + "\";",
@@ -10338,6 +10374,9 @@
     "    var sl = p.sl || \"en\", tl = p.tl || \"ja\";",
     "    if (p.vlist) {",
     "      out = { ok: true, names: voiceNames(), ver: GAS_VER };",
+    "    } else if (p.ocr) {   // 手書きメモ：文字の読み取りの結果を取りに来た（まだなら wait）",
+    "      var oc = /^[a-z0-9]{6,40}$/.test(String(p.ocr)) ? CacheService.getScriptCache().get(\"ocr_\" + p.ocr) : null;",
+    "      out = oc ? JSON.parse(oc) : { ok: true, wait: 1 };",
     "    } else if (p.page) {",
     "      out = fetchPage(String(p.page));",
     "    } else if (p.sj) {   // iPhone の声：ショートカットに文の一覧を渡す（1 行に 1 まとまり）",
@@ -10615,7 +10654,8 @@
     "      try { df.setDescription(String(b.desc || \"\").slice(0, 1000)); } catch (e) {}",
     "      out = { ok: true };",
     "    } else if (b.act === \"ocr\") {   // 手書きメモ：画像の中の文字を読み取る",
-    "      out = ocrImage(String(b.data || \"\"), String(b.lang || \"ja\"));",
+    "      try { out = ocrImage(String(b.data || \"\"), String(b.lang || \"ja\")); } catch (eo) { out = { ok: false, error: String(eo) }; }",
+    "      if (/^[a-z0-9]{6,40}$/.test(String(b.id || \"\"))) CacheService.getScriptCache().put(\"ocr_\" + b.id, JSON.stringify(out).slice(0, 90000), 600);",
     "    } else if (b.act === \"verput\") {   // メモの履歴：変わるたびに 1 つずつ残す（10 日分。古いものは 1 時間に 1 つまで減らす。新しい 5 つは必ず残す）",
     "      var vap = String(b.app || \"\"), vid = String(b.id || \"\");",
     "      if (!/^[A-Za-z0-9_-]{8,40}$/.test(vap) || !/^[A-Za-z0-9_-]{4,80}$/.test(vid)) throw new Error(\"id\");",
