@@ -1101,6 +1101,7 @@
       <label style="width:auto; margin-left:12px">大きさ</label> <select id="txt-size"></select></div>
     <div class="opt hidden" id="txt-split-row"><label style="width:auto"><input type="checkbox" id="txt-split"> 1行ずつ別々の文字にする</label></div>
     <div class="row">
+      <span style="float:right; font-size:11px; color:#9aa6ad; line-height:34px">貼付 v277</span>
       <button class="primary" id="txt-ok" type="button">決定</button>
       <button id="txt-cancel" type="button">やめる</button>
     </div>
@@ -3101,8 +3102,10 @@
   function pickClipText(plain, html) {
     var a = String(plain || ''), b = html ? htmlToLines(html) : '';
     var lines = function (t) { return t.split(/\r?\n/).filter(function (l) { return hasReadable(l); }).length; };
-    if (hasReadable(b) && lines(b) >= lines(a)) return b;
-    return hasReadable(a) ? a : '';
+    // 記号だけの行（' 「 — など、Goodnotes が文字以外のものの代わりに入れるもの）は捨てる
+    var clean = function (t) { return t.split(/\r?\n/).filter(function (l) { return hasReadable(l); }).join('\n'); };
+    if (hasReadable(b) && lines(b) >= lines(a)) return clean(b);
+    return hasReadable(a) ? clean(a) : '';
   }
   // 読める文字がなかったとき、何がコピーされていたかを1回だけ表示する（原因調べ用）
   function clipDiag(types, plain, html, noImage) {
