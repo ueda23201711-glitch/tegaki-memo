@@ -516,7 +516,11 @@
   /* 文字の入力画面 */
   #text-dlg { position: fixed; top: 0; left: 0; right: 0; bottom: 0; background: rgba(20,28,32,.45); z-index: 60; }
   #text-dlg .dlg { position: absolute; left: 4%; right: 4%; top: 10%; max-width: 520px; margin: 0 auto; background: #fff; border-radius: 14px; padding: 16px; box-sizing: border-box; box-shadow: 0 8px 30px rgba(0,0,0,.3); }
-  #text-dlg textarea { width: 100%; height: 110px; box-sizing: border-box; border: 1px solid #c9d2d8; border-radius: 9px; padding: 10px; font-size: 17px; margin-bottom: 10px; }
+  #text-dlg #txt-in { width: 100%; min-height: 110px; max-height: 40vh; overflow-y: auto; box-sizing: border-box; border: 1px solid #c9d2d8; border-radius: 9px; padding: 10px; font-size: 17px; line-height: 1.4; margin-bottom: 10px; white-space: pre-wrap; word-wrap: break-word; outline: none; -webkit-user-select: text; user-select: text; font-family: "Hiragino Sans","Hiragino Kaku Gothic ProN","Noto Sans JP",sans-serif; }
+  #text-dlg #txt-in:focus { border-color: #6aa9e9; box-shadow: 0 0 0 3px rgba(106,169,233,.35); }
+  #text-dlg #txt-in:empty:before { content: attr(data-ph); color: #9aa6ad; }
+  #txt-fmt button { font-size: 14px; padding: 5px 10px; border-radius: 8px; border: 1px solid #c9d2d8; background: #fff; margin-right: 6px; vertical-align: middle; }
+  #fmt-colors .fsw { display: inline-block; width: 24px; height: 24px; border-radius: 50%; margin: 0 5px 2px 0; vertical-align: middle; border: 2px solid #fff; box-shadow: 0 0 0 1px rgba(0,0,0,.25); cursor: pointer; }
   #text-dlg .opt { margin-bottom: 10px; }
   #text-dlg .opt label { display: inline-block; width: 56px; font-size: 13px; color: #3b4a52; }
   #text-dlg select { font-size: 15px; padding: 6px; border-radius: 8px; border: 1px solid #c9d2d8; background: #fff; }
@@ -1122,13 +1126,14 @@
 <!-- 文字の入力 -->
 <div id="text-dlg" class="hidden">
   <div class="dlg">
-    <textarea id="txt-in" placeholder="文字を入力"></textarea>
+    <div id="txt-in" contenteditable="true" data-ph="文字を入力"></div>
+    <div class="opt" id="txt-fmt"><label>選んだ字</label><button type="button" id="fmt-b" title="選んだ文字を太字にする（もう一度で戻す）"><b>B</b> 太字</button><span id="fmt-colors"></span><button type="button" id="fmt-clear" title="選んだ文字の太字・色をやめる">元に戻す</button></div>
     <div class="opt"><label>色</label><span id="txt-colors"></span></div>
     <div class="opt"><label>書体</label><select id="txt-font"></select>
       <label style="width:auto; margin-left:12px">大きさ</label> <select id="txt-size"></select></div>
     <div class="opt hidden" id="txt-split-row"><label style="width:auto"><input type="checkbox" id="txt-split"> 1行ずつ別々の文字にする</label></div>
     <div class="row">
-      <span style="float:right; font-size:11px; color:#9aa6ad; line-height:34px">貼付 v280</span>
+      <span style="float:right; font-size:11px; color:#9aa6ad; line-height:34px">v283</span>
       <button class="primary" id="txt-ok" type="button">決定</button>
       <button id="txt-cancel" type="button">やめる</button>
     </div>
@@ -2899,7 +2904,15 @@
         el.style.color = it.c || '#1f2a30';
         el.style.fontFamily = fontCss(it.f);
         el.style.fontSize = (Number(it.s || 40) * scale) + 'px';
-        txtWithLinks(el, it.tx || '');
+        if (hasRich(it)) {
+          each(richRuns(it), function (r) {
+            if (!r.b && !r.c) { txtWithLinks(el, r.t); return; }
+            var sp = document.createElement('span');
+            if (r.b) sp.style.fontWeight = 'bold';
+            if (r.c) sp.style.color = r.c;
+            txtWithLinks(sp, r.t); el.appendChild(sp);
+          });
+        } else txtWithLinks(el, it.tx || '');
       }
       if (it.id === selectedId) {
         el.className += ' sel';
@@ -2949,8 +2962,17 @@
     try {
       if (!measureCv) measureCv = document.createElement('canvas');
       var c = measureCv.getContext('2d'), sz = Number(it.s || 40), m = 0;
-      c.font = sz + 'px ' + fontCss(it.f);
-      each(String(it.tx || '').split('\n'), function (ln) { m = Math.max(m, c.measureText(ln).width); });
+      if (hasRich(it)) {
+        var w = 0;
+        each(richRuns(it), function (r) {
+          c.font = (r.b ? 'bold ' : '') + sz + 'px ' + fontCss(it.f);
+          each(String(r.t).split('\n'), function (pt, i) { if (i) { m = Math.max(m, w); w = 0; } w += c.measureText(pt).width; });
+        });
+        m = Math.max(m, w);
+      } else {
+        c.font = sz + 'px ' + fontCss(it.f);
+        each(String(it.tx || '').split('\n'), function (ln) { m = Math.max(m, c.measureText(ln).width); });
+      }
       return Math.ceil(m + sz * 0.4);
     } catch (e) { return 0; }
   }
@@ -3116,7 +3138,8 @@
   }
   on(document, 'paste', function (e) {
     if (!cur || $('scr-edit').className.indexOf('hidden') >= 0) return;
-    var tg = e.target; if (tg && (tg.tagName === 'INPUT' || tg.tagName === 'TEXTAREA')) return;
+    var tg = e.target; if (tg && (tg.tagName === 'INPUT' || tg.tagName === 'TEXTAREA' || tg.isContentEditable)) return;
+    if ($('text-dlg').className !== 'hidden') return;
     var cd = e.clipboardData; if (!cd) return;
     var items = cd.items || [], file = null;
     for (var i = 0; i < items.length; i++) if (!file && items[i].kind === 'file' && /^image\//.test(items[i].type)) file = items[i].getAsFile();
@@ -3275,15 +3298,139 @@
   each(FONTS, function (f) { var o = document.createElement('option'); o.value = f[0]; o.textContent = f[1]; $('txt-font').appendChild(o); });
   each(TSIZES, function (z) { var o = document.createElement('option'); o.value = z[0]; o.textContent = z[1]; $('txt-size').appendChild(o); });
   function markColor() {
+    try { $('txt-in').style.color = dlgColor; } catch (e) {}
     var hit = false;
     each($('txt-colors').childNodes, function (n) { var m = n.getAttribute('data-c') === dlgColor; if (m) hit = true; n.className = 'sw' + (m ? ' on' : ''); });
     var more = $('txt-more');
     if (!hit) { more.className = 'sw on'; more.style.background = dlgColor; more.textContent = ''; }
     else { more.className = 'sw'; more.style.background = 'conic-gradient(red,yellow,lime,aqua,blue,magenta,red)'; if (more.style.background.indexOf('gradient') < 0) { more.style.background = '#fff'; more.textContent = '+'; } }
   }
+  /* ---- 文字の一部だけ太字・色（it.sp = [{t: 文字, b: 1, c: '#色'}, ...]。it.tx はいつも全体の文字） ---- */
+  // 保存されている飾りを、そのまま使える形にする（合わなければ飾りなし）
+  function richRuns(it) {
+    var sp = it && it.sp, tx = String((it && it.tx) || '');
+    if (sp && !(sp instanceof Array)) { var ks = []; for (var k in sp) ks.push(Number(k)); ks.sort(function (a, b) { return a - b; }); var a2 = []; each(ks, function (k2) { a2.push(sp[k2]); }); sp = a2; }
+    if (!sp || !sp.length) return [{ t: tx }];
+    var all = ''; each(sp, function (r) { all += String((r && r.t) || ''); });
+    if (all !== tx) return [{ t: tx }];   // 古い版の端末で文字だけ直されたとき
+    return sp;
+  }
+  function hasRich(it) { var r = richRuns(it); for (var i = 0; i < r.length; i++) if (r[i].b || r[i].c) return true; return false; }
+  // となりどうしで同じ飾りはまとめる。飾りが1つもなければ null
+  function packRuns(runs) {
+    var out = [], any = false;
+    each(runs, function (r) {
+      if (!r.t) return;
+      var b = r.b ? 1 : 0, c = r.c || '';
+      var last = out[out.length - 1];
+      if (last && (last.b ? 1 : 0) === b && (last.c || '') === c) last.t += r.t;
+      else { var n = { t: r.t }; if (b) n.b = 1; if (c) n.c = c; out.push(n); }
+      if (b || c) any = true;
+    });
+    return any ? out : null;
+  }
+  function rgbHex(v) {
+    var m = /rgba?\((\d+),\s*(\d+),\s*(\d+)/.exec(String(v || ''));
+    if (!m) return '';
+    var h = '#'; for (var i = 1; i <= 3; i++) { var x = Number(m[i]).toString(16); h += x.length < 2 ? '0' + x : x; }
+    return h;
+  }
+  // 入力欄（contenteditable）の中身 → { tx, sp }
+  function richGet() {
+    var box = $('txt-in'), runs = [], base = rgbHex(getComputedStyle(box).color);
+    var push = function (t, b, c) { runs.push({ t: t, b: b, c: c }); };
+    var endsNl = function () { var l = runs[runs.length - 1]; return !runs.length || /\n$/.test(l.t); };
+    (function walk(n, top) {
+      for (var ch = n.firstChild; ch; ch = ch.nextSibling) {
+        if (ch.nodeType === 3) {
+          var cs = getComputedStyle(ch.parentNode), w = Number(cs.fontWeight) || (cs.fontWeight === 'bold' ? 700 : 400), col = rgbHex(cs.color);
+          push(ch.nodeValue.replace(/\u00a0/g, ' '), w >= 600 ? 1 : 0, col && col !== base ? col : '');
+        } else if (ch.nodeType === 1) {
+          if (ch.tagName === 'BR') { push('\n', 0, ''); continue; }
+          var blk = /^(DIV|P|LI)$/.test(ch.tagName);
+          if (blk && !endsNl()) push('\n', 0, '');
+          walk(ch, false);
+        }
+      }
+    })(box, true);
+    var tx = ''; each(runs, function (r) { tx += r.t; });
+    // 終わりの空白・改行は取る
+    var cut = tx.length - tx.replace(/\s+$/, '').length;
+    while (cut > 0 && runs.length) { var l = runs[runs.length - 1]; if (l.t.length <= cut) { cut -= l.t.length; runs.pop(); } else { l.t = l.t.slice(0, l.t.length - cut); cut = 0; } }
+    tx = ''; each(runs, function (r) { tx += r.t; });
+    return { tx: tx, sp: packRuns(runs) };
+  }
+  // { tx, sp } → 入力欄
+  function richSet(tx, sp) {
+    var box = $('txt-in'); box.innerHTML = '';
+    var runs = sp ? richRuns({ tx: tx, sp: sp }) : [{ t: String(tx || '') }];
+    each(runs, function (r) {
+      var parts = String(r.t || '').split('\n');
+      var holder = box;
+      if (r.b || r.c) { holder = document.createElement('span'); if (r.b) holder.style.fontWeight = 'bold'; if (r.c) holder.style.color = r.c; box.appendChild(holder); }
+      each(parts, function (pt, i) { if (i) holder.appendChild(document.createElement('br')); if (pt) holder.appendChild(document.createTextNode(pt)); });
+    });
+  }
+  function richPlain() { return richGet().tx; }
+  // 1行ずつに分ける（行の前後の空白は取る・空の行は捨てる）
+  function splitRunsByLine(runs) {
+    var lines = [[]];
+    each(runs, function (r) {
+      var parts = String(r.t || '').split(/\r?\n/);
+      each(parts, function (pt, i) { if (i) lines.push([]); if (pt) lines[lines.length - 1].push({ t: pt, b: r.b, c: r.c }); });
+    });
+    var out = [];
+    each(lines, function (ln) {
+      var t = ''; each(ln, function (r) { t += r.t; });
+      var lead = t.length - t.replace(/^\s+/, '').length, trail = t.length - t.replace(/\s+$/, '').length;
+      if (!t.replace(/^\s+|\s+$/g, '')) return;
+      while (lead > 0 && ln.length) { if (ln[0].t.length <= lead) { lead -= ln[0].t.length; ln.shift(); } else { ln[0].t = ln[0].t.slice(lead); lead = 0; } }
+      while (trail > 0 && ln.length) { var l = ln[ln.length - 1]; if (l.t.length <= trail) { trail -= l.t.length; ln.pop(); } else { l.t = l.t.slice(0, l.t.length - trail); trail = 0; } }
+      var tx = ''; each(ln, function (r) { tx += r.t; });
+      out.push({ tx: tx, sp: packRuns(ln) });
+    });
+    return out;
+  }
+  // 選んだ文字への飾り（ボタンを押しても選んだ範囲が消えないように、範囲を覚えておく）
+  var richRange = null;
+  on(document, 'selectionchange', function () {
+    try {
+      var sel = window.getSelection(); if (!sel || !sel.rangeCount) return;
+      var r = sel.getRangeAt(0); if ($('txt-in').contains(r.commonAncestorContainer)) richRange = r.cloneRange();
+    } catch (e) {}
+  });
+  function richApply(cmd, val) {
+    var box = $('txt-in');
+    try {
+      box.focus();
+      if (richRange) { var sel = window.getSelection(); sel.removeAllRanges(); sel.addRange(richRange); }
+      if (!richRange || richRange.collapsed) { alert('飾りたい文字を、先に入力欄の中で選んでください。'); return; }
+      try { document.execCommand('styleWithCSS', false, true); } catch (e) {}
+      document.execCommand(cmd, false, val);
+      syncSplitRow();
+    } catch (e) {}
+  }
+  var keepSel = function (el) { each(['mousedown', 'pointerdown'], function (ev) { on(el, ev, function (e) { if (e.cancelable) e.preventDefault(); }); }); };
+  keepSel($('fmt-b')); keepSel($('fmt-clear'));
+  on($('fmt-b'), 'click', function () { richApply('bold'); });
+  on($('fmt-clear'), 'click', function () { richApply('removeFormat'); });
+  each(TCOLORS, function (c) {
+    var d = document.createElement('span'); d.className = 'fsw'; d.style.background = c; d.title = '選んだ文字をこの色にする';
+    keepSel(d);
+    on(d, 'click', function () { richApply('foreColor', c); });
+    $('fmt-colors').appendChild(d);
+  });
+  // ほかから貼り付けたときは、飾りを持ち込まず文字だけにする
+  on($('txt-in'), 'paste', function (e) {
+    var cd = e.clipboardData; if (!cd) return;
+    var t = cd.getData('text/plain'); if (t == null) return;
+    e.preventDefault();
+    try { document.execCommand('insertText', false, t); } catch (er) {}
+  });
+
   var dlgFromPaste = false;
   function syncSplitRow() {
-    var multi = !dlgItemId && /\S[^\n]*\n+\s*\S/.test($('txt-in').value);
+    var multi = !dlgItemId && /\S[^\n]*\n+\s*\S/.test(richPlain());
     $('txt-split-row').className = 'opt' + (multi ? '' : ' hidden');
   }
   on($('txt-in'), 'input', syncSplitRow);
@@ -3294,7 +3441,7 @@
     dlgReplaceImg = null;
     var last = lsJSON('memo_text_style', { c: TCOLORS[0], f: 'g', s: '40' });
     dlgItemId = it ? it.id : null;
-    $('txt-in').value = it ? (it.tx || '') : (text || '');
+    if (it) richSet(it.tx || '', hasRich(it) ? richRuns(it) : null); else richSet(text || '', null);
     dlgColor = it ? (it.c || TCOLORS[0]) : last.c;
     $('txt-font').value = it ? (it.f || 'g') : last.f;
     var sz = String(it ? (it.s || 40) : last.s), found = false;
@@ -3305,7 +3452,14 @@
     $('txt-split').checked = dlgFromPaste;   // 貼り付けた文字は、はじめから「1行ずつ」にしておく
     syncSplitRow();
     $('text-dlg').className = '';
-    setTimeout(function () { try { $('txt-in').focus(); } catch (e) {} }, 50);
+    richRange = null;
+    setTimeout(function () {
+      try {
+        var box = $('txt-in'); box.focus();
+        var r = document.createRange(); r.selectNodeContents(box); r.collapse(false);
+        var sel = window.getSelection(); sel.removeAllRanges(); sel.addRange(r);
+      } catch (e) {}
+    }, 50);
   }
   function closeTextDialog() { $('text-dlg').className = 'hidden'; try { $('txt-in').blur(); } catch (e) {} }
   on($('btn-text'), 'click', function () { openTextDialog(null, ''); });
@@ -3316,7 +3470,7 @@
     var im = findItem(rid); if (im) pg.items.splice(pg.items.indexOf(im), 1);
   }
   on($('txt-ok'), 'click', function () {
-    var text = $('txt-in').value.replace(/\s+$/, '');
+    var rg = richGet(), text = rg.tx;
     var style = { c: dlgColor, f: $('txt-font').value, s: $('txt-size').value };
     lsSet('memo_text_style', JSON.stringify(style));
     closeTextDialog();
@@ -3327,8 +3481,9 @@
       // 1行ずつ別々の文字として、上から順に並べる
       pushHistory();
       var prev = null, sz = Number(style.s), z = topZ();
-      each(parts, function (line) {
-        var n = { id: newId(), k: 'txt', tx: line, c: style.c, f: style.f, s: sz, x: 0, y: Math.round(PAGE_H * 0.3), w: Math.round(PAGE_W * 0.8), z: ++z };
+      each(splitRunsByLine(rg.sp || [{ t: text }]), function (ln) {
+        var n = { id: newId(), k: 'txt', tx: ln.tx, c: style.c, f: style.f, s: sz, x: 0, y: Math.round(PAGE_H * 0.3), w: Math.round(PAGE_W * 0.8), z: ++z };
+        if (ln.sp) n.sp = ln.sp;
         fitTextW(n);
         if (!prev) { var ri = dlgReplaceImg && findItem(dlgReplaceImg); if (ri) { n.x = ri.x; n.y = ri.y; fitTextW(n); } else placeInFreeSpace(n); }
         else { n.x = prev.x; n.y = prev.y + Math.ceil(sz * 1.35 + 12) + 6; fitTextW(n); }
@@ -3344,8 +3499,10 @@
       // 大きさの欄を変えたときだけ変更（つまみで変えた大きさは保つ）
       if (style.s !== dlgSizeInit) it.s = Number(style.s);
       it.tx = text; it.c = style.c; it.f = style.f;
+      if (rg.sp) it.sp = rg.sp; else delete it.sp;
     } else {
       it = { id: newId(), k: 'txt', tx: text, c: style.c, f: style.f, s: Number(style.s), x: 0, y: Math.round(PAGE_H * 0.3), w: Math.round(PAGE_W * 0.8), z: topZ() + 1 };
+      if (rg.sp) it.sp = rg.sp;
       fitTextW(it);
       placeInFreeSpace(it);
       pg.items.push(it);
@@ -3499,6 +3656,8 @@
           var im = imgEls[it.src];
           if (im && im.complete && im.naturalWidth) x.drawImage(im, it.x * s, it.y * s, it.w * s, it.h * s);
           else { x.fillStyle = '#e9edf0'; x.fillRect(it.x * s, it.y * s, it.w * s, it.h * s); }
+        } else if (hasRich(it)) {
+          drawRichTo(x, it, s, collect);
         } else {
           var fs = Number(it.s || 40) * s;
           x.fillStyle = it.c || '#1f2a30';
@@ -3521,6 +3680,35 @@
         }
       } catch (e) {}
     });
+  }
+
+  // 一部に太字・色がある文字を描く（折り返しは1文字ずつ測る）
+  function drawRichTo(x, it, s, collect) {
+    var fs = Number(it.s || 40) * s, fam = fontCss(it.f), base = it.c || '#1f2a30', maxW = it.w * s;
+    var fontOf = function (b) { return (b ? 'bold ' : '') + fs + 'px ' + fam; };
+    var lines = [[]], lw = 0;
+    each(richRuns(it), function (r) {
+      for (var i = 0; i < r.t.length; i++) {
+        var ch = r.t.charAt(i);
+        if (ch === '\n') { lines.push([]); lw = 0; continue; }
+        x.font = fontOf(r.b); var cw = x.measureText(ch).width;
+        var ln = lines[lines.length - 1];
+        if (ln.length && lw + cw > maxW) { lines.push([]); ln = lines[lines.length - 1]; lw = 0; }
+        ln.push({ ch: ch, b: r.b ? 1 : 0, c: r.c || base }); lw += cw;
+      }
+    });
+    x.textBaseline = 'top';
+    for (var li = 0; li < lines.length; li++) {
+      var ln2 = lines[li], px = it.x * s, py = it.y * s + li * fs * 1.3, k = 0;
+      while (k < ln2.length) {
+        var b = ln2[k].b, c = ln2[k].c, seg = '';
+        while (k < ln2.length && ln2[k].b === b && ln2[k].c === c) seg += ln2[k++].ch;
+        x.font = fontOf(b); var sw = x.measureText(seg).width;
+        if (collect && it.f !== 'c') collect.push({ t: seg, x: px, y: py, fs: fs, c: c, m: it.f === 'm', w: sw, b: b });
+        else { x.fillStyle = c; x.fillText(seg, px, py); }
+        px += sw;
+      }
+    }
   }
 
   /* ===================== ページ（1つのメモに複数ページ） ===================== */
@@ -3940,7 +4128,10 @@
         var size = r.fs * kk, wPdf = units * size / 1000, tz = wPdf > 0 ? Math.max(30, Math.min(300, 100 * r.w * kk / wPdf)) : 100;
         var col = /^#?([0-9a-f]{6})$/i.exec(r.c || ''), rgb = col ? [parseInt(col[1].slice(0, 2), 16), parseInt(col[1].slice(2, 4), 16), parseInt(col[1].slice(4, 6), 16)] : [31, 42, 48];
         var bx = r.x * kk, by = ph - (r.y + r.fs * 0.86) * kk;
-        content += '\nBT /' + (r.m ? 'F2' : 'F1') + ' ' + size.toFixed(2) + ' Tf ' + (rgb[0] / 255).toFixed(3) + ' ' + (rgb[1] / 255).toFixed(3) + ' ' + (rgb[2] / 255).toFixed(3) + ' rg ' +
+        var cs3 = (rgb[0] / 255).toFixed(3) + ' ' + (rgb[1] / 255).toFixed(3) + ' ' + (rgb[2] / 255).toFixed(3);
+        // 太字は、文字のふちも同じ色でなぞって太く見せる（書体は埋め込まないので）
+        var bold = r.b ? '2 Tr ' + (size * 0.035).toFixed(2) + ' w ' + cs3 + ' RG ' : '0 Tr ';
+        content += '\nBT /' + (r.m ? 'F2' : 'F1') + ' ' + size.toFixed(2) + ' Tf ' + bold + cs3 + ' rg ' +
           tz.toFixed(1) + ' Tz 1 0 0 1 ' + bx.toFixed(2) + ' ' + by.toFixed(2) + ' Tm <' + hex + '> Tj ET';
       });
       var img = b64Bytes(p.jpeg);
