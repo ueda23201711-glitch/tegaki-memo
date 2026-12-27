@@ -3844,7 +3844,13 @@
   function renderPageJpeg(p, cb) {
     var ids = pageImageIds(p), missing = 0, i2 = 0;
     var go = function () {
-      if (i2 < ids.length) { var id = ids[i2++]; loadImg(id, function (im) { if (!im) missing++; go(); }); return; }
+      if (i2 < ids.length) {
+        // 1枚の画像で止まらないように：25 秒たっても読めなければ、灰色の四角にして先へ進む
+        var id = ids[i2++], once = false, nx = function (im) { if (once) return; once = true; clearTimeout(tm); if (!im) missing++; go(); };
+        var tm = setTimeout(function () { nx(null); }, 25000);
+        try { loadImg(id, nx); } catch (e) { nx(null); }
+        return;
+      }
       var h = p.h || A4_H, W = EXPORT_W, H = Math.round(W * h / PAGE_W), s = W / PAGE_W;
       var c = document.createElement('canvas'); c.width = W; c.height = H;
       var x = c.getContext('2d');
@@ -3922,7 +3928,9 @@
         return;
       }
       busy('PDF を作成中… ' + (i + 1) + ' / ' + list.length);
-      renderPageJpeg(list[i], function (r) { missing += r.missing; out.push(r); setTimeout(function () { step(i + 1); }, 0); });
+      try {
+        renderPageJpeg(list[i], function (r) { missing += r.missing; out.push(r); setTimeout(function () { step(i + 1); }, 0); });
+      } catch (e) { busy(null); alert('PDF を作れませんでした（' + (i + 1) + 'ページ目）。\n' + String(e && e.message || e).slice(0, 100)); }
     };
     step(0);
   });
@@ -8302,7 +8310,7 @@
     }
     return ra.length - rb.length;
   }
-  function loadImg(file, cb) {
+  function loadImgFile(file, cb) {   // ※ loadImg（メモの画像を読む）とは別。同じ名前にすると PDF 作成が止まる
     var u = URL.createObjectURL(file), im = new Image();
     im.onload = function () { cb(im, u); }; im.onerror = function () { URL.revokeObjectURL(u); cb(null); };
     im.src = u;
@@ -8319,7 +8327,7 @@
     $('bk-review').className = 'hidden'; bkMsg('');
     if (!bkFiles.length) { $('bk-crop').className = 'hidden'; $('bk-go').className = 'primary hidden'; return; }
     bkCrop = null;
-    loadImg(bkFiles[0], function (im, u) {
+    loadImgFile(bkFiles[0], function (im, u) {
       if (!im) { bkMsg('1枚目の画像を開けませんでした。'); return; }
       bkCropSetup(im); URL.revokeObjectURL(u);
       $('bk-crop').className = ''; $('bk-go').className = 'primary';
@@ -8461,7 +8469,7 @@
         if (run !== bkRun) return;
         if (next >= files.length) { if (done >= files.length) finish(); return; }
         var k = next++;
-        loadImg(files[k], function (im, u) {
+        loadImgFile(files[k], function (im, u) {
           if (!im) { failed++; pages[k] = [[]]; done++; work(w); return; }
           var cvs = bkSplit(bkCanvas(im)), got = []; URL.revokeObjectURL(u);
           var one = function (ci) {
